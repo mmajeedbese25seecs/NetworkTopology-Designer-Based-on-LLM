@@ -1,0 +1,4 @@
+point,lat,lon,traffic
+Point-01,33.6425,72.9930,high
+Point-02,33.6428,72.9935,medium
+Point-03,33.6431,72.9940,low
