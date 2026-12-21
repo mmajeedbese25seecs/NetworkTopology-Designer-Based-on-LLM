@@ -1,0 +1,63 @@
+# RouteSense configuration — all tunable thresholds in one place.
+# Changes via the Settings tab update the in-memory copy for the session;
+# edit this file to make defaults permanent.
+
+# --- Zone classification ---
+zones:
+  # RSSI (dBm) below this → yellow (weak signal)
+  weak_rssi_dbm: -70
+  # Download speed (Mbps) below this → counts as no usable internet (red)
+  no_net_dl_mbps: 0.5
+  # Strong signal but slower than this → green-congested
+  poor_dl_mbps: 10
+  # Strong signal but external latency above this (ms) → green-congested
+  high_latency_ms: 100
+  # Gateway latency above this (ms) → cause is "wireless link"
+  gw_bad_latency_ms: 50
+
+# --- Heatmap interpolation (IDW) ---
+heatmap:
+  # Grid resolution (cells per side). Higher = finer, slower.
+  grid_n: 42
+  # Metres beyond which a cell is left blank (no extrapolation)
+  max_dist_m: 50.0
+  # IDW power exponent
+  power: 2.0
+  # Padding around survey hull (metres)
+  pad_m: 30.0
+
+# --- Radio / placement model ---
+placement:
+  # Predicted signal (dBm) at 1 metre from the access point
+  p0_dbm: -40.0
+  # Indoor path-loss exponent (2 ≈ free space, 3–4 ≈ walls)
+  path_loss_n: 3.0
+  # RSSI (dBm) we call "good enough" for coverage radius
+  good_rssi_dbm: -70.0
+  # Max number of proposed routers
+  max_k: 5
+  # Stop adding routers once this fraction of weighted need is covered
+  target_coverage: 0.9
+
+# --- Congestion / per-user estimates ---
+congestion:
+  # Assumed concurrent users when a point is green-congested
+  crowded_users: 8
+  # Assumed users on a normal green-good point
+  normal_users: 2
+
+# --- LLM ---
+llm:
+  # mock | auto  (mock always uses the rule-based template; auto tries the API key)
+  mode: mock
+  # Max verification retries when using a real LLM
+  max_retries: 2
+
+# --- App ---
+app:
+  # Never auto-load sample data. A survey starts empty until the user measures.
+  auto_seed_demo: false
+  # Default map centre (SEECS / NUST-ish)
+  default_lat: 33.6428
+  default_lon: 72.9935
+  default_zoom: 17
