@@ -1,68 +1,304 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-<meta charset="utf-8">
-<title>RouteSense - Connectivity Map</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<style>
-  html, body { height: 100%; margin: 0; font-family: system-ui, sans-serif; }
-  #map { height: 100%; }
-  .legend { background: #fff; padding: 8px 10px; border-radius: 6px; line-height: 1.6; font-size: 13px; }
-  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; }
-</style>
+  <meta charset="utf-8">
+  <title>RouteSense — Wi-Fi Planning</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
-<div id="map"></div>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script>
-const COLORS = { 'green-good': '#2e9e4f', 'green-congested': '#8bc34a',
-                 'yellow': '#f5b301', 'red': '#d93025' };
-const NOTES = { 'green-good': 'Good connectivity',
-                'green-congested': 'Full signal but slow per user (congestion)',
-                'yellow': 'Internet available but weak signal',
-                'red': 'No usable internet' };
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"></div>
+        <div>
+          <h1>RouteSense</h1>
+          <p>Wi-Fi heatmapping &amp; AI-assisted network planning</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <select id="surveySelect" class="btn" title="Survey"></select>
+        <button type="button" class="btn-icon btn" id="btnTheme" title="Toggle dark / light" aria-label="Toggle theme">◐</button>
+      </div>
+    </header>
 
-const map = L.map('map').setView([33.6428, 72.9935], 17);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-  { maxZoom: 20, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+    <section class="summary-grid" id="summaryCards" aria-live="polite">
+      <div class="card stat-card"><div class="label">Readings</div><div class="value" id="statReadings">—</div><div class="hint">Survey samples stored</div></div>
+      <div class="card stat-card"><div class="label">Good coverage</div><div class="value" id="statGood">—</div><div class="hint">Green-good points</div></div>
+      <div class="card stat-card"><div class="label">Dead zones</div><div class="value" id="statDead">—</div><div class="hint">Red / no internet</div></div>
+      <div class="card stat-card"><div class="label">Avg per-user</div><div class="value" id="statPerUser">—</div><div class="hint">Mbps estimated</div></div>
+    </section>
 
-function fmt(v, unit) { return v === null || v === undefined ? 'n/a' : Math.round(v * 10) / 10 + ' ' + unit; }
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="survey" role="tab">Survey</button>
+      <button type="button" class="tab" data-tab="map" role="tab">Map</button>
+      <button type="button" class="tab" data-tab="planner" role="tab">Router planner</button>
+      <button type="button" class="tab" data-tab="report" role="tab">AI report</button>
+      <button type="button" class="tab" data-tab="data" role="tab">Data &amp; export</button>
+    </nav>
 
-async function load() {
-  const zones = await (await fetch('/zones')).json();
-  if (!zones.length) return;
-  const pts = [];
-  zones.forEach(z => {
-    if (z.lat == null || z.lon == null) return;
-    pts.push([z.lat, z.lon]);
-    L.circleMarker([z.lat, z.lon], {
-      radius: 14, color: '#222', weight: 1,
-      fillColor: COLORS[z.zone], fillOpacity: 0.85
-    }).addTo(map).bindPopup(
-      '<b>' + z.point + '</b><br>' + NOTES[z.zone] +
-      '<br>Signal: ' + fmt(z.rssi_dbm, 'dBm') +
-      '<br>Speed: ' + fmt(z.dl_mbps, 'Mbps') +
-      '<br>Router delay: ' + fmt(z.gw_latency_ms, 'ms') +
-      '<br>Internet delay: ' + fmt(z.ext_latency_ms, 'ms') +
-      '<br>Cause: ' + z.cause +
-      '<br>Foot traffic: ' + (z.traffic || 'n/a') +
-      '<br>Readings: ' + z.n_readings);
-  });
-  if (pts.length) map.fitBounds(pts, { padding: [40, 40], maxZoom: 19 });
-}
+    <!-- SURVEY TAB -->
+    <section id="panel-survey" class="panel active" role="tabpanel">
+      <div id="surveyStart" class="card state-box">
+        <h3>Start a new survey</h3>
+        <p>This laptop measures the Wi-Fi. Walk to each stop, mark where you are, and press Measure here.</p>
+        <form id="startForm" style="max-width:420px;margin:16px auto 0;text-align:left">
+          <label class="muted" for="surveyName">Survey name</label>
+          <input id="surveyName" class="btn" style="width:100%;margin:6px 0 12px" placeholder="Library ground floor" required>
+          <label class="muted" for="surveyNotes">Notes (optional)</label>
+          <input id="surveyNotes" class="btn" style="width:100%;margin:6px 0 14px" placeholder="Morning walk">
+          <button type="submit" class="btn btn-primary btn-xl" style="width:100%">Start a new survey</button>
+        </form>
+        <p class="muted" id="startError"></p>
+      </div>
+      <div id="surveyLive" hidden>
+        <div class="layout-split">
+          <div class="card">
+            <h2 class="section-title" id="liveTitle">Survey</h2>
+            <div id="readyChecks"></div>
+            <p class="muted" id="readyHint"></p>
+            <div id="hereMap"></div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <button type="button" class="btn" id="btnGps">Use my GPS</button>
+              <span class="muted" id="hereLabel">Click the map to drop an “I am here” pin.</span>
+            </div>
+            <div class="upload-row" style="margin-top:12px">
+              <label class="muted" for="stopName">Stop name</label>
+              <input id="stopName" class="btn" value="P-01" style="width:120px">
+              <label class="muted" for="stopTraffic">How busy is this spot?</label>
+              <select id="stopTraffic" class="btn">
+                <option value="high">Busy</option>
+                <option value="medium" selected>Normal</option>
+                <option value="low">Quiet</option>
+              </select>
+            </div>
+            <div style="margin-top:14px">
+              <button type="button" class="btn btn-primary btn-xl" id="btnMeasure">Measure here</button>
+            </div>
+            <div class="progress-wrap" id="measureProgress">
+              <div class="progress-track"><div class="progress-fill" id="measureFill"></div></div>
+              <div class="progress-label" id="measureLabel">Ready</div>
+            </div>
+            <p class="muted" id="measureError"></p>
+          </div>
+          <div class="sidebar-stack">
+            <div class="card">
+              <h2 class="section-title">Stops measured (<span id="stopCount">0</span>)</h2>
+              <ul class="zone-list" id="stopList"></ul>
+            </div>
+            <div class="card">
+              <h2 class="section-title">When you are done walking</h2>
+              <button type="button" class="btn btn-primary btn-xl" id="btnFinish">Finish survey</button>
+              <button type="button" class="btn" id="btnNewSurvey" style="margin-top:8px">Start another survey</button>
+              <div id="afterFinish" hidden style="margin-top:12px">
+                <p class="muted">Your map, planner and report are ready. You can also download the files.</p>
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
+                  <button type="button" class="btn" id="btnDlReadings">readings.csv</button>
+                  <button type="button" class="btn" id="btnDlPoints">points.csv</button>
+                  <button type="button" class="btn" id="btnDlZones">zones.csv</button>
+                  <button type="button" class="btn" id="btnDlPdf">PDF report</button>
+                  <button type="button" class="btn btn-primary" id="btnDlZip">Download everything (.zip)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
 
-const legend = L.control({ position: 'bottomright' });
-legend.onAdd = () => {
-  const d = L.DomUtil.create('div', 'legend');
-  d.innerHTML = Object.keys(COLORS).map(k =>
-    '<div><span class="dot" style="background:' + COLORS[k] + '"></span>' + k + '</div>').join('');
-  return d;
-};
-legend.addTo(map);
+    <!-- MAP TAB -->
+    <section id="panel-map" class="panel" role="tabpanel">
+      <div class="layout-split">
+        <div class="card">
+          <div class="map-toolbar">
+            <div class="control-group">
+              <label for="heatLayer">Layer</label>
+              <select id="heatLayer">
+                <option value="speed">Speed</option>
+                <option value="signal">Signal</option>
+                <option value="latency">Latency</option>
+                <option value="congestion">Congestion</option>
+                <option value="per_user_speed">Per-user speed</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="heatOpacity">Opacity</label>
+              <input type="range" id="heatOpacity" min="0" max="100" value="72">
+              <span class="val" id="heatOpacityVal">72%</span>
+            </div>
+            <div class="control-group">
+              <label for="periodSelect">Time</label>
+              <select id="periodSelect">
+                <option value="all">All</option>
+                <option value="peak">Peak</option>
+                <option value="offpeak">Off-peak</option>
+              </select>
+            </div>
+            <button type="button" class="btn" id="btnRefresh">Refresh</button>
+          </div>
+          <div id="mapState" class="state-box" hidden>
+            <div class="spinner" id="mapSpinner"></div>
+            <h3 id="mapStateTitle">Loading survey…</h3>
+            <p id="mapStateMsg">Fetching readings and zones.</p>
+            <button type="button" class="btn btn-primary btn-xl" id="btnStartEmpty" hidden>Start a new survey</button>
+          </div>
+          <div id="map"></div>
+          <div class="legend">
+            <span class="legend-item"><span class="swatch good"></span> good</span>
+            <span class="legend-item"><span class="swatch congested"></span> green-congested</span>
+            <span class="legend-item"><span class="swatch weak"></span> weak signal</span>
+            <span class="legend-item"><span class="swatch dead"></span> no internet</span>
+          </div>
+          <div id="heatLegend"></div>
+          <div class="progress-wrap" id="jobProgress">
+            <div class="progress-track"><div class="progress-fill" id="jobProgressFill"></div></div>
+            <div class="progress-label" id="jobProgressLabel">Working…</div>
+          </div>
+        </div>
 
-load();
-setInterval(() => { map.eachLayer(l => { if (l instanceof L.CircleMarker) map.removeLayer(l); }); load(); }, 15000);
-</script>
+        <div class="sidebar-stack">
+          <div class="card">
+            <h2 class="section-title">Thresholds</h2>
+            <p class="muted" style="margin-top:0">Adjust live — zones reclassify instantly.</p>
+            <div class="slider-row">
+              <label for="thWeak">Weak signal (dBm)</label>
+              <span class="val" id="thWeakVal">-70</span>
+              <input type="range" id="thWeak" min="-90" max="-50" step="1" value="-70">
+            </div>
+            <div class="slider-row">
+              <label for="thCongest">Congestion speed (Mbps)</label>
+              <span class="val" id="thCongestVal">10</span>
+              <input type="range" id="thCongest" min="1" max="40" step="1" value="10">
+            </div>
+            <div class="slider-row">
+              <label for="thGrid">Heatmap grid size</label>
+              <span class="val" id="thGridVal">42</span>
+              <input type="range" id="thGrid" min="16" max="64" step="2" value="42">
+            </div>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title">Zones</h2>
+            <p class="muted" style="margin-top:0">Red zones ranked by foot-traffic priority.</p>
+            <ul class="zone-list" id="zoneList"></ul>
+            <div id="zoneDetail" class="empty-inline" style="margin-top:10px">Click a zone or map point for stats, cause and action.</div>
+          </div>
+
+          <div class="card">
+            <h2 class="section-title">Cause panel</h2>
+            <p class="muted" style="margin-top:0">Wireless link vs campus network vs external internet.</p>
+            <div class="cause-bars" id="causeBars"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PLANNER TAB -->
+    <section id="panel-planner" class="panel" role="tabpanel">
+      <div class="layout-split">
+        <div class="card">
+          <h2 class="section-title">Coverage before / after</h2>
+          <p class="muted" style="margin-top:0">Drag routers on the map — predicted coverage recomputes live.</p>
+          <div id="coveragePanel"></div>
+          <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary" id="btnRunPlacement">Recompute placement</button>
+            <button type="button" class="btn" id="btnResetRouters">Reset suggestions</button>
+          </div>
+        </div>
+        <div class="card scheme-card">
+          <h2 class="section-title">Routing scheme</h2>
+          <p class="muted" style="margin-top:0">Chosen from surveyed area span.</p>
+          <div class="scheme-name" id="schemeName">—</div>
+          <div class="rule" id="schemeRule">Run analysis to see the rule.</div>
+          <p class="muted" id="schemeMeta" style="margin-bottom:0"></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- REPORT TAB -->
+    <section id="panel-report" class="panel" role="tabpanel">
+      <div class="card" style="margin-bottom:14px">
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
+          <div>
+            <h2 class="section-title" style="margin:0">AI network plan</h2>
+            <p class="muted" style="margin:4px 0 0">Mock mode works without an API key. Real LLM used when configured.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <label class="muted" style="display:flex;align-items:center;gap:6px">
+              <input type="checkbox" id="chkMock" checked> Mock LLM
+            </label>
+            <button type="button" class="btn btn-primary" id="btnGenerateReport">Generate</button>
+          </div>
+        </div>
+        <div class="progress-wrap" id="reportProgress">
+          <div class="progress-track"><div class="progress-fill" id="reportProgressFill"></div></div>
+          <div class="progress-label" id="reportProgressLabel">Generating…</div>
+        </div>
+      </div>
+      <div id="reportEmpty" class="card state-box">
+        <h3>No report yet</h3>
+        <p>Click Generate to produce explanations, a network diagram and verification checks.</p>
+      </div>
+      <div id="reportBody" hidden>
+        <div class="report-grid">
+          <div class="card">
+            <h2 class="section-title">Explanation</h2>
+            <p id="reportText" class="muted" style="white-space:pre-wrap;color:var(--text)"></p>
+            <p class="muted" id="reportMeta"></p>
+            <h2 class="section-title" style="margin-top:16px">Problems &amp; solutions</h2>
+            <div id="reportProblems"></div>
+          </div>
+          <div class="card">
+            <h2 class="section-title">Network diagram</h2>
+            <div class="mermaid-wrap"><pre class="mermaid" id="reportMermaid"></pre></div>
+            <h2 class="section-title" style="margin-top:16px">Verification</h2>
+            <p class="muted" id="verifyMeta"></p>
+            <ul class="check-list" id="verifyList"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DATA TAB -->
+    <section id="panel-data" class="panel" role="tabpanel">
+      <div class="layout-split">
+        <div class="card">
+          <h2 class="section-title">Download this survey</h2>
+          <p class="muted" style="margin-top:0">Files for the survey selected at the top of the page.</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn" id="btnExportCsv">readings.csv</button>
+            <button type="button" class="btn" id="btnExportPoints">points.csv</button>
+            <button type="button" class="btn" id="btnExportZones">zones.csv</button>
+            <button type="button" class="btn" id="btnExportPdf">PDF report</button>
+            <button type="button" class="btn btn-primary" id="btnExportZip">Download everything (.zip)</button>
+            <button type="button" class="btn" id="btnExportPng">Map PNG</button>
+          </div>
+          <p class="muted" id="exportMsg" style="margin-bottom:0"></p>
+          <p style="margin-top:16px"><button type="button" class="btn btn-ghost" id="btnLoadSample">Load sample survey (SIMULATED)</button></p>
+          <details class="advanced">
+            <summary>Advanced: import CSV</summary>
+            <p class="muted">Readings CSV required. Points CSV optional if readings include lat/lon.</p>
+            <form id="uploadForm" class="upload-row">
+              <input type="text" id="uploadName" class="btn" placeholder="Survey name" value="Uploaded survey" style="min-width:160px">
+              <input type="file" id="uploadReadings" accept=".csv,text/csv">
+              <input type="file" id="uploadPoints" accept=".csv,text/csv">
+              <button type="submit" class="btn">Upload</button>
+            </form>
+            <p class="muted" id="uploadMsg" style="margin-bottom:0"></p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <p class="footer-note">RouteSense · EE-353 · thresholds live in <code>config.yaml</code></p>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/map.js"></script>
+  <script src="/js/planner.js"></script>
+  <script src="/js/app.js"></script>
 </body>
 </html>
