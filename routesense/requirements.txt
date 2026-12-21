@@ -1,3 +1,10 @@
 requests
 fastapi
-uvicorn
+uvicorn[standard]
+pytest
+httpx
+python-multipart
+PyYAML
+websockets
+reportlab
+matplotlib
