@@ -1,0 +1,18 @@
+ 1: not valid JSON (127s)
+ 2: raw FAIL ['neighbouring APs use different channels', 'routing scheme fits the area size', 'every problem area is handled'] | after tidy (0 wiring, 1 channel) FAIL ['routing scheme fits the area size', 'every problem area is handled']  (94s)
+Traceback (most recent call last):
+  File "C:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 71, in <module>
+    main()
+    ~~~~^^
+  File "C:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 57, in main
+    nch = repair_channels(topo, f)
+  File "C:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 368, in repair_channels
+    _assign_channels(aps, f.get("radius_m"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 218, in _assign_channels
+    for ap in sorted(aps, key=lambda a: a["status"] != "existing"):
+              ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 218, in <lambda>
+    for ap in sorted(aps, key=lambda a: a["status"] != "existing"):
+                                        ~^^^^^^^^^^
+KeyError: 'status'
