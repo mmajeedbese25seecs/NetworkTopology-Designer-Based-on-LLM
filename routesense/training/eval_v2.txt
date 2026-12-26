@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 83, in <module>
+    main()
+    ~~~~^^
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 63, in main
+    filled = complete_design(topo, f)
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 318, in complete_design
+    rd = rule_design(f)
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 394, in rule_design
+    served_areas = [a for a in areas.values() if served_pts & set(a["points"])]
+                                                                  ~^^^^^^^^^^
+KeyError: 'points'
