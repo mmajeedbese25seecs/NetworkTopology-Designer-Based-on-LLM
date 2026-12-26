@@ -6,3 +6,8 @@ __pycache__/
 .vscode/
 data/routesense.db
 .env
+
+# training data is shipped as the bundle zip
+training/data/
+training/*.gguf
+training/routesense_training_bundle.zip
