@@ -1,0 +1,14 @@
+ 1: raw FAIL ['node ids are unique', 'every AP reaches the internet', 'neighbouring APs use different channels'] | after tidy (2 wiring, 3 channel, 0/6 areas filled) PASS | app ACCEPTS  (159s)
+Traceback (most recent call last):
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 83, in <module>
+    main()
+    ~~~~^^
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\training\eval_local.py", line 63, in main
+    filled = complete_design(topo, f)
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 328, in complete_design
+    rd = rd or rule_design(f)
+               ~~~~~~~~~~~^^^
+  File "c:\Users\BUKHARI\NetworkTopology-Designer-Based-on-LLM\routesense\ai\topology.py", line 394, in rule_design
+    served_areas = [a for a in areas.values() if served_pts & set(a["points"])]
+                                                                  ~^^^^^^^^^^
+KeyError: 'points'
