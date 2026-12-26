@@ -18,7 +18,7 @@ zones:
 # --- Heatmap interpolation (IDW) ---
 heatmap:
   # Grid resolution (cells per side). Higher = finer, slower.
-  grid_n: 42
+  grid_n: 56
   # Metres beyond which a cell is left blank (no extrapolation)
   max_dist_m: 50.0
   # IDW power exponent
@@ -35,7 +35,7 @@ placement:
   # RSSI (dBm) we call "good enough" for coverage radius
   good_rssi_dbm: -70.0
   # Max number of proposed routers
-  max_k: 5
+  max_k: 8
   # Stop adding routers once this fraction of weighted need is covered
   target_coverage: 0.9
 
@@ -61,3 +61,42 @@ app:
   default_lat: 33.6428
   default_lon: 72.9935
   default_zoom: 17
+
+# --- Automatic survey ---
+# The survey samples on its own: every interval_s seconds, or sooner when the
+# surveyor has moved min_move_m metres. While offline it traces the dead zone.
+survey:
+  interval_s: 30
+  min_move_m: 10
+  # Seconds between connectivity checks and track points
+  tick_s: 2.0
+  # While offline, drop a red sample every this many metres walked
+  offline_record_m: 8
+  download_bytes: 5000000
+  upload_bytes: 1000000
+  max_minutes: 180
+  # Simulated walk (demo mode)
+  sim_interval_s: 4
+  sim_tick_s: 0.6
+  sim_step_m: 6.0
+  sim_max_minutes: 6
+
+# --- Topology designer ---
+# rules  = built-in expert designer (until the fine-tuned model is ready)
+# optimal = optimiser (greedy set cover + k-means + path-loss), plans every problem sample
+# ollama = our fine-tuned model served by Ollama
+# openai = any OpenAI-compatible endpoint (vLLM, llama.cpp server, Colab tunnel)
+topology:
+  designer: ollama
+  model: routesense-topology
+  ollama_url: http://localhost:11434
+  endpoint_url: ""
+  max_retries: 1
+  timeout_s: 900
+
+# --- Report writer ---
+# auto = Gemini when GEMINI_API_KEY is set, else Claude when ANTHROPIC_API_KEY is set,
+# else the offline template.
+report:
+  provider: auto
+  gemini_model: gemini-2.5-flash
