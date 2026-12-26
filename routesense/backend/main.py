@@ -46,6 +46,8 @@ async def lifespan(_app: FastAPI):
     set_loop(asyncio.get_running_loop())
     db.init_db()
     yield
+    from backend import autosurvey
+    autosurvey.stop_all()
 
 
 app = FastAPI(title="RouteSense", version="2.0.0", lifespan=lifespan)
@@ -105,6 +107,9 @@ class ReportRequest(BaseModel):
 
 
 class ConfigUpdate(BaseModel):
+    survey: Optional[dict[str, Any]] = None
+    topology: Optional[dict[str, Any]] = None
+    report: Optional[dict[str, Any]] = None
     zones: Optional[dict[str, Any]] = None
     heatmap: Optional[dict[str, Any]] = None
     placement: Optional[dict[str, Any]] = None
@@ -116,6 +121,20 @@ class ConfigUpdate(BaseModel):
 class StartSurvey(BaseModel):
     name: str
     notes: Optional[str] = None
+
+
+class AutoStart(BaseModel):
+    name: Optional[str] = None
+    mode: str = "live"          # live | sim
+    interval_s: Optional[float] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+
+
+class PositionIn(BaseModel):
+    lat: float
+    lon: float
+    accuracy: Optional[float] = None
 
 
 class MeasureRequest(BaseModel):
@@ -145,6 +164,19 @@ def _th_dict(t: ThresholdOverrides | None) -> dict:
 @app.get("/api/health")
 def health():
     return {"ok": True, "app": "RouteSense"}
+
+
+@app.get("/api/models")
+def api_models():
+    from ai.model_client import report_provider
+    cfg = get_config()
+    t = cfg.get("topology") or {}
+    return {
+        "topology_designer": t.get("designer", "rules"),
+        "topology_model": t.get("model"),
+        "report_provider": report_provider(),
+        "gemini_key": bool(__import__("os").environ.get("GEMINI_API_KEY")),
+    }
 
 
 @app.get("/api/config")
@@ -286,6 +318,92 @@ def api_start_survey(body: StartSurvey):
     return db.get_survey(sid)
 
 
+# ---------- automatic survey ----------
+@app.post("/api/auto/start")
+def api_auto_start(body: AutoStart):
+    from backend import autosurvey
+    from datetime import datetime
+    mode = body.mode if body.mode in ("live", "sim") else "live"
+    name = (body.name or "").strip() or (
+        ("Simulated walk " if mode == "sim" else "Survey ") + datetime.now().strftime("%d %b %H:%M")
+    )
+    sid = db.create_survey(name, source="live" if mode == "live" else "sim",
+                           notes=f"Automatic survey ({mode})", status="open")
+    eng = autosurvey.start(sid, mode=mode, lat=body.lat, lon=body.lon, interval_s=body.interval_s)
+    return {"survey": db.get_survey(sid), "status": eng.snapshot()}
+
+
+@app.post("/api/surveys/{survey_id}/auto/stop")
+def api_auto_stop(survey_id: int):
+    from backend import autosurvey
+    if not db.get_survey(survey_id):
+        raise HTTPException(404, f"Survey {survey_id} not found.")
+    snap = autosurvey.stop(survey_id)
+    db.set_survey_status(survey_id, "complete")
+    _, zones = load_zones(survey_id, "all")
+    return {
+        "status": snap,
+        "survey": db.get_survey(survey_id),
+        "summary": build_summary_cards(zones, db.count_readings(survey_id)),
+    }
+
+
+@app.post("/api/surveys/{survey_id}/auto/resume")
+def api_auto_resume(survey_id: int, body: AutoStart):
+    from backend import autosurvey
+    s = db.get_survey(survey_id)
+    if not s:
+        raise HTTPException(404, f"Survey {survey_id} not found.")
+    if s.get("source") == "demo":
+        raise HTTPException(400, "This is a sample survey. Start a new survey to measure for real.")
+    mode = "sim" if s.get("source") == "sim" else "live"
+    db.set_survey_status(survey_id, "open")
+    eng = autosurvey.start(survey_id, mode=mode, lat=body.lat, lon=body.lon, interval_s=body.interval_s)
+    return {"survey": db.get_survey(survey_id), "status": eng.snapshot()}
+
+
+@app.get("/api/surveys/{survey_id}/auto/status")
+def api_auto_status(survey_id: int):
+    from backend import autosurvey
+    eng = autosurvey.get(survey_id)
+    return eng.snapshot() if eng else {"survey_id": survey_id, "running": False, "phase": "idle"}
+
+
+@app.post("/api/surveys/{survey_id}/position")
+def api_position(survey_id: int, body: PositionIn):
+    from backend import autosurvey
+    eng = autosurvey.get(survey_id)
+    if not eng:
+        return {"ok": False, "running": False}
+    eng.source.set_position(body.lat, body.lon, body.accuracy)
+    return {"ok": True, "running": eng.state.get("running", False)}
+
+
+@app.get("/api/surveys/{survey_id}/track")
+def api_track(survey_id: int):
+    if not db.get_survey(survey_id):
+        raise HTTPException(404, f"Survey {survey_id} not found.")
+    return db.list_track(survey_id)
+
+
+@app.get("/api/surveys/{survey_id}/events")
+def api_events(survey_id: int):
+    if not db.get_survey(survey_id):
+        raise HTTPException(404, f"Survey {survey_id} not found.")
+    return db.list_events(survey_id)
+
+
+@app.post("/api/topology")
+def api_topology(body: PlacementRequest):
+    from backend.services import design_topology
+    _, zones = load_zones(body.survey_id, body.period, _th_dict(body.thresholds))
+    if not zones:
+        raise HTTPException(404, "No survey data yet.")
+    placement = run_placement(zones, routers=body.routers, include_existing=body.include_existing)
+    out = design_topology(zones, placement, body.routers)
+    return {**out, "placement": placement}
+
+
 @app.post("/api/surveys/{survey_id}/measure")
 def api_measure(survey_id: int, body: MeasureRequest):
     survey = db.get_survey(survey_id)
@@ -364,8 +482,8 @@ async def api_add_reading(r: ReadingIn):
     survey = db.get_survey(r.survey_id)
     if not survey:
         raise HTTPException(404, f"Survey {r.survey_id} not found.")
-    if survey.get("source") == "demo":
-        raise HTTPException(400, "Live readings cannot be added to a sample survey.")
+    if survey.get("source") in ("demo", "sim"):
+        raise HTTPException(400, "Live readings cannot be added to a sample or simulated survey.")
     data = r.model_dump()
     data.pop("survey_id", None)
     rid = db.insert_reading(r.survey_id, data)
