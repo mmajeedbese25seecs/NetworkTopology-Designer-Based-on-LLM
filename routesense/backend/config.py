@@ -10,6 +10,31 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.yaml"
 
 _DEFAULTS: dict[str, Any] = {
+    "survey": {
+        "interval_s": 30,
+        "min_move_m": 10,
+        "tick_s": 2.0,
+        "offline_record_m": 8,
+        "download_bytes": 5000000,
+        "upload_bytes": 1000000,
+        "max_minutes": 180,
+        "sim_interval_s": 4,
+        "sim_tick_s": 0.6,
+        "sim_step_m": 6.0,
+        "sim_max_minutes": 6,
+    },
+    "topology": {
+        "designer": "rules",
+        "model": "routesense-topology",
+        "ollama_url": "http://localhost:11434",
+        "endpoint_url": "",
+        "max_retries": 2,
+        "timeout_s": 120,
+    },
+    "report": {
+        "provider": "auto",
+        "gemini_model": "gemini-2.5-flash",
+    },
     "zones": {
         "weak_rssi_dbm": -70,
         "no_net_dl_mbps": 0.5,
@@ -126,6 +151,9 @@ def get_config() -> dict[str, Any]:
         env_mode = os.environ.get("ROUTESENSE_LLM_MODE")
         if env_mode:
             _runtime.setdefault("llm", {})["mode"] = env_mode
+        env_designer = os.environ.get("ROUTESENSE_TOPOLOGY_DESIGNER")
+        if env_designer:
+            _runtime.setdefault("topology", {})["designer"] = env_designer
     return _runtime
 
 
