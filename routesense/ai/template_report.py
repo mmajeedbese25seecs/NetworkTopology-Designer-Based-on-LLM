@@ -41,68 +41,95 @@ def routing_design(span):
     return routing_scheme(span)["detail"]
 
 
-def make_report(summary, zones):
+ISSUE = {
+    "red": "no usable internet",
+    "yellow": "internet available but weak signal",
+    "green-congested": "full signal but slow speed per user",
+}
+
+
+def make_report(summary, zones, topology=None):
     placement = summary["placement"]
     routers = placement["routers"]
-    served = {p for r in routers for p in r["serves"]}
+    areas = summary.get("problem_areas") or [
+        {"id": p["point"], "points": [p["point"]], "zone": p["zone"], "cause": p["cause"]}
+        for p in summary["problem_points"]
+    ]
     problems = [{
-        "point": p["point"],
-        "issue": {
-            "red": "no usable internet",
-            "yellow": "internet available but weak signal",
-            "green-congested": "full signal but slow speed per user",
-        }[p["zone"]],
-        "cause": p["cause"],
-        "zone": p["zone"],
-        "action": p.get("action") or "",
-    } for p in summary["problem_points"]]
+        "point": a["points"][0],
+        "points": a["points"],
+        "area": a.get("id"),
+        "zone": a["zone"],
+        "issue": ISSUE[a["zone"]],
+        "cause": a["cause"],
+    } for a in areas]
 
     solutions = []
-    for r in routers:
-        solutions.append({
-            "points": r["serves"],
-            "router": r["id"],
-            "action": (
-                f"Place a new or moved access point {r['id']} at "
-                f"({r['lat']}, {r['lon']}); use a channel that does not overlap neighbours."
-            ),
-        })
-    left = [p["point"] for p in summary["problem_points"] if p["point"] not in served]
+    served = set()
+    if topology:
+        by_area = {a.get("id"): a for a in areas}
+        for n in topology.get("nodes", []):
+            if n.get("type") != "ap" or n.get("status") == "existing":
+                continue
+            pts = sorted({pt for aid in n.get("serves", []) for pt in by_area.get(aid, {}).get("points", [])})
+            served |= set(pts)
+            act = next((a["action"] for a in topology.get("actions", []) if a["target"] == n["id"]), n.get("purpose", ""))
+            solutions.append({"points": pts, "router": n["id"], "action": act})
+    else:
+        for r in routers:
+            served |= set(r["serves"])
+            solutions.append({
+                "points": r["serves"], "router": r["id"],
+                "action": f"Place a new or moved access point {r['id']} at ({r['lat']}, {r['lon']}); "
+                          "use a channel that does not overlap neighbours.",
+            })
+    left = sorted({pt for a in areas for pt in a["points"]} - served)
     if left:
         solutions.append({
-            "points": left,
-            "router": None,
-            "action": (
-                "Outside the reach of the proposed routers: add a wired backhaul "
-                "AP, or move the nearest existing router closer."
-            ),
+            "points": left, "router": None,
+            "action": "Outside the reach of the proposed APs: add a wired backhaul AP, "
+                      "or move the nearest existing AP closer.",
         })
 
-    lines = [
-        "graph TD",
-        '  NET["Internet"] --> GW["Gateway router"]',
-        '  GW --> SW["Core switch"]',
-        '  SW --> EX["Existing access points"]',
-    ]
-    for r in routers:
-        serves = ", ".join(r["serves"]) or "none"
-        lines.append(
-            f'  SW --> {r["id"]}["Proposed AP {r["id"]}: serves {serves}"]'
-        )
+    if topology:
+        from ai.topology import to_mermaid
+        diagram = to_mermaid(topology)
+        scheme = routing_scheme(_span_m(zones))
+    else:
+        lines = ["graph TD", '  NET["Internet"] --> GW["Gateway router"]',
+                 '  GW --> SW["Core switch"]', '  SW --> EX["Existing access points"]']
+        for r in routers:
+            lines.append(f'  SW --> {r["id"]}["Proposed AP {r["id"]}: serves {", ".join(r["serves"]) or "none"}"]')
+        diagram = "\n".join(lines)
+        scheme = routing_scheme(_span_m(zones))
 
-    scheme = routing_scheme(_span_m(zones))
+    counts = summary["zone_counts"]
     text = (
         f"{summary['points_surveyed']} points surveyed: "
-        + ", ".join(f"{v} {k}" for k, v in summary["zone_counts"].items())
-        + f". Proposed routers raise good coverage from {placement['coverage_before']:.0%} "
+        + ", ".join(f"{v} {k}" for k, v in counts.items())
+        + f". The proposed design raises usable coverage from {placement['coverage_before']:.0%} "
         f"to {placement['coverage_after']:.0%} "
         f"(+{placement.get('improvement_pct', round((placement['coverage_after'] - placement['coverage_before']) * 100, 1))}%)."
     )
+    by_zone = lambda z: [a for a in areas if a["zone"] == z]
+    insights = {
+        "red": (f"{len(by_zone('red'))} dead area(s). " + "; ".join(
+            f"{a.get('id')}: {a['cause']}" for a in by_zone("red")[:4])) if by_zone("red")
+        else "No dead zones were found on the walked route.",
+        "yellow": (f"{len(by_zone('yellow'))} weak-signal area(s): the nearest AP is too far. "
+                   "Moving it or adding an AP lifts these above the weak threshold.")
+        if by_zone("yellow") else "No weak-signal areas.",
+        "green_congested": (f"{len(by_zone('green-congested'))} area(s) have full signal but a small share of "
+                            "airtime per user. A second AP on a free channel with band steering splits the load.")
+        if by_zone("green-congested") else "No congestion detected.",
+        "green_good": f"{counts.get('green-good', 0)} point(s) are healthy; keep their APs and channels as they are.",
+    }
     return {
         "summary": text,
+        "zone_insights": insights,
         "problems": problems,
         "solutions": solutions,
         "routing_design": scheme["detail"],
         "routing_scheme": scheme,
-        "diagram_mermaid": "\n".join(lines),
+        "diagram_mermaid": diagram,
     }
