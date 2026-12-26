@@ -8,6 +8,10 @@ from analysis.geo import origin, to_xy, to_latlon, dist
 
 # Metric aliases accepted by the API / UI
 METRIC_ALIASES = {
+    "connectivity": "zone_score",
+    "upload": "ul_mbps",
+    "jitter": "jitter_ms",
+    "users": "estimated_users",
     "signal": "rssi_dbm",
     "speed": "dl_mbps",
     "latency": "ext_latency_ms",
@@ -66,6 +70,7 @@ def idw_grid(zones, metric="dl_mbps", n=None, max_dist=None, power=None, pad=Non
     x0, x1, y0, y1 = min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad
     dx, dy = (x1 - x0) / n, (y1 - y0) / n
     cells = []
+    values = [[None] * n for _ in range(n)]  # values[j][i], j = south -> north
     total = n * n
     done = 0
     for i in range(n):
@@ -86,17 +91,30 @@ def idw_grid(zones, metric="dl_mbps", n=None, max_dist=None, power=None, pad=Non
                 "lat0": la0, "lat1": la1, "lon0": lo0, "lon1": lo1,
                 "value": round(v, 2),
             })
+            values[j][i] = round(v, 3)
             done += 1
         if progress and i % max(1, n // 10) == 0:
             progress(10 + int(80 * done / total), f"Interpolating {metric}")
 
     if progress:
         progress(95, "Packaging heatmap")
-    return {"metric": metric, "cells": cells, "n": n}
+    s_lat, w_lon = to_latlon(x0, y0, o)
+    n_lat, e_lon = to_latlon(x1, y1, o)
+    finite = [v for row in values for v in row if v is not None]
+    return {
+        "metric": metric, "cells": cells, "n": n,
+        "grid": {"nx": n, "ny": n, "bounds": [s_lat, w_lon, n_lat, e_lon], "values": values},
+        "min": min(finite) if finite else None, "max": max(finite) if finite else None,
+        "points": [{"lat": z["lat"], "lon": z["lon"], "v": z[metric]} for z in pts],
+    }
 
 
 def available_layers() -> list[dict]:
     return [
+        {"id": "connectivity", "label": "Connectivity (zones)", "unit": "", "field": "zone_score"},
+        {"id": "upload", "label": "Upload speed", "unit": "Mbps", "field": "ul_mbps"},
+        {"id": "jitter", "label": "Jitter", "unit": "ms", "field": "jitter_ms"},
+        {"id": "users", "label": "Estimated users", "unit": "", "field": "estimated_users"},
         {"id": "signal", "label": "Signal (RSSI)", "unit": "dBm", "field": "rssi_dbm"},
         {"id": "speed", "label": "Download speed", "unit": "Mbps", "field": "dl_mbps"},
         {"id": "latency", "label": "Internet latency", "unit": "ms", "field": "ext_latency_ms"},
