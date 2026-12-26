@@ -1,0 +1,17 @@
+# Ollama recipe for the fine-tuned topology model.
+# Put routesense-topology-v2.Q4_K_M.gguf next to this file, then:
+#   ollama create routesense-topology-v2 -f Modelfile.v2
+FROM ./routesense-topology-v2.Q4_K_M.gguf
+
+# Ollama puts the SYSTEM line (or the app's own system message) into .Messages
+TEMPLATE """{{- range .Messages }}<|im_start|>{{ .Role }}
+{{ .Content }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""
+
+SYSTEM "You are RouteSense-Topology, a wireless network designer. You receive a JSON site survey summary in local metres. Design the network topology. Reply with one JSON object only, using the keys routing, nodes, links, vlans, actions, notes."
+
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|im_start|>"
+PARAMETER temperature 0.1
+PARAMETER num_ctx 6144
