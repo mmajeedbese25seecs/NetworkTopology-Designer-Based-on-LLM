@@ -1,331 +1,296 @@
-/* Leaflet map: points, heatmaps, zones, tooltips */
+/* RouteSense map layer: basemaps, animated points, live path, heatmaps, APs */
 (function (global) {
+  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const ZONE_COLORS = {
-    "green-good": getCss("--zone-good") || "#22c55e",
-    "green-congested": getCss("--zone-congested") || "#14b8a6",
-    "yellow": getCss("--zone-weak") || "#eab308",
-    "red": getCss("--zone-dead") || "#ef4444",
+    "green-good": "#22c55e",
+    "green-congested": "#14b8a6",
+    yellow: "#f59e0b",
+    red: "#ef4444",
+  };
+  const ZONE_CLASS = { "green-good": "good", "green-congested": "congested", yellow: "weak", red: "dead" };
+  const AP_COLORS = { existing: "#94a3b8", new: "#38bdf8", added: "#a78bfa", moved: "#fb923c", suggested: "#38bdf8" };
+
+  const BASEMAPS = {
+    dark: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", sub: "", attr: "&copy; OpenStreetMap", max: 19, cls: "rs-tiles-dark" },
+    light: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", sub: "", attr: "&copy; OpenStreetMap", max: 19, cls: "rs-tiles-light" },
+    streets: { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", sub: "", attr: "&copy; OpenStreetMap", max: 19 },
+    satellite: { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", sub: "", attr: "Imagery &copy; Esri", max: 19 },
   };
 
-  function getCss(name) {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  }
-
+  const GOOD_HIGH = ["#7f1d1d", "#dc2626", "#f97316", "#facc15", "#a3e635", "#22c55e", "#059669"];
+  const ramp = (lo, hi, colors) => colors.map((c, i) => [lo + (hi - lo) * i / (colors.length - 1), c]);
   const SCALES = {
-    signal: {
-      title: "Signal (dBm)",
-      ticks: ["-85", "-70", "-55"],
-      stops: [[-85, "#9f1239"], [-78, "#e11d48"], [-72, "#f97316"], [-67, "#facc15"],
-              [-62, "#a3e635"], [-55, "#16a34a"], [-45, "#047857"]],
-    },
-    speed: {
-      title: "Speed (Mbps)",
-      ticks: ["0", "20", "45"],
-      stops: [[0, "#9f1239"], [5, "#e11d48"], [12, "#f97316"], [20, "#facc15"],
-              [30, "#a3e635"], [40, "#16a34a"], [55, "#047857"]],
-    },
-    latency: {
-      title: "Latency (ms)",
-      ticks: ["200", "80", "20"],
-      // lower is better → reverse feel
-      stops: [[0, "#047857"], [30, "#16a34a"], [60, "#a3e635"], [100, "#facc15"],
-              [150, "#f97316"], [200, "#e11d48"], [300, "#9f1239"]],
-    },
-    congestion: {
-      title: "Congestion",
-      ticks: ["0", "0.5", "1"],
-      stops: [[0, "#047857"], [0.25, "#a3e635"], [0.5, "#facc15"],
-              [0.75, "#f97316"], [1, "#e11d48"]],
-    },
-    per_user_speed: {
-      title: "Per-user (Mbps)",
-      ticks: ["0", "10", "30"],
-      stops: [[0, "#9f1239"], [3, "#e11d48"], [8, "#f97316"], [12, "#facc15"],
-              [20, "#a3e635"], [30, "#16a34a"]],
-    },
+    connectivity: { title: "Connectivity", stops: [[0, "#ef4444"], [0.8, "#f97316"], [1.2, "#facc15"], [2, "#2dd4bf"], [3, "#22c55e"]],
+      ticks: ["No internet", "Weak", "Congested", "Good"], bands: [0.5, 1.5, 2.5] },
+    speed: { title: "Download (Mbps)", stops: ramp(0, 60, GOOD_HIGH), ticks: ["0", "30", "60+"] },
+    upload: { title: "Upload (Mbps)", stops: ramp(0, 30, GOOD_HIGH), ticks: ["0", "15", "30+"] },
+    signal: { title: "Signal (dBm)", stops: ramp(-90, -45, GOOD_HIGH), ticks: ["-90", "-67", "-45"] },
+    latency: { title: "Latency (ms)", stops: ramp(0, 200, [...GOOD_HIGH].reverse()), ticks: ["0", "100", "200+"] },
+    jitter: { title: "Jitter (ms)", stops: ramp(0, 40, [...GOOD_HIGH].reverse()), ticks: ["0", "20", "40+"] },
+    congestion: { title: "Congestion", stops: ramp(0, 1, [...GOOD_HIGH].reverse()), ticks: ["free", "busy", "saturated"] },
+    users: { title: "Estimated users per AP", stops: ramp(0, 30, [...GOOD_HIGH].reverse()), ticks: ["0", "15", "30+"] },
+    per_user_speed: { title: "Per-user speed (Mbps)", stops: ramp(0, 30, GOOD_HIGH), ticks: ["0", "15", "30+"] },
   };
 
-  function hexRgb(hex) {
-    const n = parseInt(hex.slice(1), 16);
-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-  }
-  function colorRgb(stops, v) {
-    if (v <= stops[0][0]) return hexRgb(stops[0][1]);
-    for (let i = 1; i < stops.length; i++) {
-      if (v <= stops[i][0]) {
-        const t = (v - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0]);
-        const a = hexRgb(stops[i - 1][1]), b = hexRgb(stops[i][1]);
-        return a.map((c, k) => Math.round(c + (b[k] - c) * t));
-      }
+  function hexRgb(hex) { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  function lut(stops) {
+    const lo = stops[0][0], hi = stops[stops.length - 1][0];
+    const out = new Uint8ClampedArray(256 * 3);
+    for (let k = 0; k < 256; k++) {
+      const v = lo + (hi - lo) * k / 255;
+      let i = 1;
+      while (i < stops.length - 1 && v > stops[i][0]) i++;
+      const a = stops[i - 1], b = stops[i];
+      const t = Math.max(0, Math.min(1, (v - a[0]) / ((b[0] - a[0]) || 1)));
+      const ca = hexRgb(a[1]), cb = hexRgb(b[1]);
+      for (let c = 0; c < 3; c++) out[k * 3 + c] = ca[c] + (cb[c] - ca[c]) * t;
     }
-    return hexRgb(stops[stops.length - 1][1]);
+    return { table: out, lo, hi };
   }
   function barCss(stops) {
     const lo = stops[0][0], hi = stops[stops.length - 1][0];
-    return "linear-gradient(to right," + stops.map(
-      (s) => s[1] + " " + Math.round((s[0] - lo) / (hi - lo) * 100) + "%"
-    ).join(",") + ")";
+    return "linear-gradient(90deg," + stops.map((s) => `${s[1]} ${Math.round((s[0] - lo) / (hi - lo) * 100)}%`).join(",") + ")";
   }
+  const smooth = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
-  function renderHeat(cells, stops) {
-    const key = (v) => Math.round(v * 1e7);
-    const south = (c) => key(Math.min(c.lat0, c.lat1));
-    const west = (c) => key(Math.min(c.lon0, c.lon1));
-    const lats = [...new Set(cells.map(south))].sort((a, b) => a - b);
-    const lons = [...new Set(cells.map(west))].sort((a, b) => a - b);
-    const ny = lats.length, nx = lons.length;
-    const yi = new Map(lats.map((v, i) => [v, i]));
-    const xi = new Map(lons.map((v, i) => [v, i]));
-    const src = document.createElement("canvas");
-    src.width = nx; src.height = ny;
-    const ctx = src.getContext("2d");
-    const img = ctx.createImageData(nx, ny);
-    cells.forEach((c) => {
-      const x = xi.get(west(c));
-      const y = ny - 1 - yi.get(south(c));
-      const rgb = colorRgb(stops, c.value);
-      const p = (y * nx + x) * 4;
-      img.data[p] = rgb[0]; img.data[p + 1] = rgb[1];
-      img.data[p + 2] = rgb[2]; img.data[p + 3] = 255;
-    });
+  /** Grid -> smooth contoured image. Bilinear on values (not colours), feathered edges, iso lines. */
+  function renderGrid(grid, scale) {
+    const { nx, ny, values } = grid;
+    const S = 10, W = nx * S, H = ny * S;
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d");
+    const img = ctx.createImageData(W, H);
+    const { table, lo, hi } = lut(scale.stops);
+    const band = new Int16Array(W * H).fill(-1);
+    const bands = scale.bands || Array.from({ length: 7 }, (_, i) => lo + (hi - lo) * (i + 1) / 8);
+    const at = (i, j) => (i < 0 || j < 0 || i >= nx || j >= ny) ? null : values[j][i];
+    for (let py = 0; py < H; py++) {
+      const gy = (ny - 1) - ((py + 0.5) / S - 0.5);
+      const j0 = Math.floor(gy), ty = gy - j0;
+      for (let px = 0; px < W; px++) {
+        const gx = (px + 0.5) / S - 0.5;
+        const i0 = Math.floor(gx), tx = gx - i0;
+        const c = [[i0, j0, (1 - tx) * (1 - ty)], [i0 + 1, j0, tx * (1 - ty)], [i0, j0 + 1, (1 - tx) * ty], [i0 + 1, j0 + 1, tx * ty]];
+        let sw = 0, sv = 0;
+        for (const [i, j, w] of c) { const v = at(i, j); if (v !== null && v !== undefined) { sw += w; sv += v * w; } }
+        const p = (py * W + px) * 4;
+        if (sw < 0.05) { img.data[p + 3] = 0; continue; }
+        const v = sv / sw;
+        const k = Math.max(0, Math.min(255, Math.round((v - lo) / ((hi - lo) || 1) * 255)));
+        img.data[p] = table[k * 3]; img.data[p + 1] = table[k * 3 + 1]; img.data[p + 2] = table[k * 3 + 2];
+        img.data[p + 3] = Math.round(235 * smooth(0.12, 0.9, sw));
+        let b = 0; while (b < bands.length && v > bands[b]) b++;
+        band[py * W + px] = b;
+      }
+    }
+    // iso lines: darken where the band changes
+    for (let py = 0; py < H - 1; py++) {
+      for (let px = 0; px < W - 1; px++) {
+        const q = py * W + px, b = band[q];
+        if (b < 0) continue;
+        const r = band[q + 1], d = band[q + W];
+        if ((r >= 0 && r !== b) || (d >= 0 && d !== b)) {
+          const p = q * 4;
+          img.data[p] *= 0.55; img.data[p + 1] *= 0.55; img.data[p + 2] *= 0.55;
+          img.data[p + 3] = Math.max(img.data[p + 3], 200);
+        }
+      }
+    }
     ctx.putImageData(img, 0, 0);
-    const scale = 8;
-    const out = document.createElement("canvas");
-    out.width = nx * scale; out.height = ny * scale;
-    const octx = out.getContext("2d");
-    octx.imageSmoothingEnabled = true;
-    octx.imageSmoothingQuality = "high";
-    octx.drawImage(src, 0, 0, out.width, out.height);
-    const lat0 = Math.min(...cells.map((c) => Math.min(c.lat0, c.lat1)));
-    const lat1 = Math.max(...cells.map((c) => Math.max(c.lat0, c.lat1)));
-    const lon0 = Math.min(...cells.map((c) => Math.min(c.lon0, c.lon1)));
-    const lon1 = Math.max(...cells.map((c) => Math.max(c.lon0, c.lon1)));
-    return { url: out.toDataURL(), bounds: [[lat0, lon0], [lat1, lon1]], canvas: out };
+    return cv;
   }
 
-  function fmt(v, u) {
-    if (v === null || v === undefined) return "n/a";
-    return (Math.round(v * 10) / 10) + (u ? " " + u : "");
+  function guessZone(r, th) {
+    th = th || {};
+    if (!Number(r.online) || (r.dl_mbps != null && r.dl_mbps < 0.5)) return "red";
+    if (r.rssi_dbm != null && r.rssi_dbm < (th.weak_rssi_dbm ?? -70)) return "yellow";
+    if ((r.dl_mbps != null && r.dl_mbps < (th.poor_dl_mbps ?? 10)) || (r.ext_latency_ms != null && r.ext_latency_ms > 100)) return "green-congested";
+    return "green-good";
   }
 
-  function tipHtml(z) {
-    return `<b>${z.point}</b><br>
-      Zone: ${z.zone}<br>
-      Signal: ${fmt(z.rssi_dbm, "dBm")}<br>
-      Speed: ${fmt(z.dl_mbps, "Mbps")}<br>
-      Per-user: ${fmt(z.per_user_speed, "Mbps")}<br>
-      GW latency: ${fmt(z.gw_latency_ms, "ms")}<br>
-      Ext latency: ${fmt(z.ext_latency_ms, "ms")}<br>
-      Congestion: ${fmt(z.congestion)}<br>
-      Cause: ${z.cause || "n/a"}<br>
-      Traffic: ${z.traffic || "n/a"}<br>
-      Readings: ${z.n_readings}`;
+  function pointIcon(zone, dl, delay, live) {
+    const cls = ZONE_CLASS[zone] || "good";
+    const size = zone === "red" ? 16 : Math.round(12 + Math.min(10, (dl || 0) / 6));
+    const html = `<div class="rs-pt ${cls}${live ? " live" : ""}" style="--c:${ZONE_COLORS[zone] || "#94a3b8"};--s:${size}px;--d:${delay}s">
+      <span class="ring"></span><span class="ring r2"></span><span class="core"></span></div>`;
+    return L.divIcon({ className: "", html, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
   }
 
   class RSMap {
-    constructor(elId) {
-      this.map = L.map(elId, { zoomControl: true }).setView([33.6428, 72.9935], 17);
-      this.tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 20,
-        attribution: "&copy; OpenStreetMap",
-      }).addTo(this.map);
-      this.gPoints = L.layerGroup().addTo(this.map);
-      this.gZones = L.layerGroup().addTo(this.map);
+    constructor(elId, opts = {}) {
+      this.map = L.map(elId, { zoomControl: true, preferCanvas: false, zoomSnap: 0.25 })
+        .setView(opts.center || [33.6428, 72.9935], opts.zoom || 17);
+      this.base = null;
+      this.setBasemap(opts.basemap || "dark");
       this.gHeat = L.layerGroup().addTo(this.map);
-      this.gRouters = L.layerGroup().addTo(this.map);
+      this.gTrack = L.layerGroup().addTo(this.map);
+      this.gCover = L.layerGroup().addTo(this.map);
+      this.gPoints = L.layerGroup().addTo(this.map);
+      this.gAps = L.layerGroup().addTo(this.map);
+      this.gYou = L.layerGroup().addTo(this.map);
       this.heatOverlay = null;
-      this.opacity = 0.72;
-      this.metric = "speed";
-      this.zones = [];
+      this.opacity = 0.78;
       this.fitted = false;
-      this.onZoneClick = null;
-      this.onRouterDrag = null;
-      this._lastHeatCanvas = null;
+      this.seg = null;
+      this.lastTrack = null;
+      this.onPointClick = null;
+      this.onPointHover = null;
+      this.onApDrag = null;
+      this.onMapClick = null;
+      this.map.on("click", (e) => this.onMapClick && this.onMapClick(e.latlng));
     }
 
-    setOpacity(v) {
-      this.opacity = Number(v);
-      if (this.heatOverlay) this.heatOverlay.setOpacity(this.opacity);
+    setBasemap(name) {
+      const b = BASEMAPS[name] || BASEMAPS.dark;
+      if (this.base) this.map.removeLayer(this.base);
+      this.base = L.tileLayer(b.url, { subdomains: b.sub || "abc", attribution: b.attr, maxNativeZoom: b.max, maxZoom: 21, className: b.cls || "" }).addTo(this.map);
+      this.base.bringToBack();
     }
 
-    clear() {
+    invalidate() { setTimeout(() => this.map.invalidateSize(), 40); }
+
+    show(layer, on) {
+      const g = { heat: this.gHeat, points: this.gPoints, track: this.gTrack, aps: [this.gAps, this.gCover] }[layer];
+      [].concat(g || []).forEach((x) => on ? x.addTo(this.map) : this.map.removeLayer(x));
+    }
+
+    fitTo(latlngs, maxZoom = 19) {
+      if (!latlngs.length) return;
+      this.map.fitBounds(L.latLngBounds(latlngs).pad(0.15), { maxZoom });
+      this.fitted = true;
+    }
+
+    // ---------- points
+    setPoints(zones, { fit = true } = {}) {
       this.gPoints.clearLayers();
-      this.gZones.clearLayers();
-      this.gHeat.clearLayers();
-      this.gRouters.clearLayers();
-      this.heatOverlay = null;
-    }
-
-    renderZones(zones) {
-      this.zones = zones || [];
-      this.gPoints.clearLayers();
-      this.gZones.clearLayers();
       const pts = [];
-      this.zones.forEach((z) => {
+      zones.forEach((z, idx) => {
         if (z.lat == null || z.lon == null) return;
         pts.push([z.lat, z.lon]);
-        const isCongested = z.zone === "green-congested";
-        const marker = L.circleMarker([z.lat, z.lon], {
-          radius: 11,
-          color: isCongested ? "#0f766e" : "#1e293b",
-          weight: isCongested ? 2 : 1,
-          dashArray: isCongested ? "4 3" : null,
-          fillColor: ZONE_COLORS[z.zone] || "#94a3b8",
-          fillOpacity: 0.92,
-        });
-        marker.bindTooltip(tipHtml(z), { className: "rs-tip", sticky: true });
-        marker.on("click", () => this.onZoneClick && this.onZoneClick(z));
-        marker.addTo(this.gPoints);
-
-        // Soft zone halo
-        L.circle([z.lat, z.lon], {
-          radius: 8,
-          color: ZONE_COLORS[z.zone],
-          weight: isCongested ? 2 : 1,
-          dashArray: isCongested ? "6 4" : null,
-          fillColor: ZONE_COLORS[z.zone],
-          fillOpacity: 0.12,
-          interactive: false,
-        }).addTo(this.gZones);
+        const m = L.marker([z.lat, z.lon], {
+          icon: pointIcon(z.zone, z.dl_mbps, Math.min(1.4, idx * 0.015).toFixed(3)),
+          riseOnHover: true, keyboard: false,
+        }).addTo(this.gPoints);
+        m.on("click", () => this.onPointClick && this.onPointClick(z));
+        m.on("mouseover", () => this.onPointHover && this.onPointHover(z));
+        m.on("mouseout", () => this.onPointHover && this.onPointHover(null));
       });
-      if (pts.length && !this.fitted) {
-        this.map.fitBounds(pts, { padding: [40, 40], maxZoom: 19 });
-        this.fitted = true;
-      }
+      if (fit && pts.length && !this.fitted) this.fitTo(pts);
       return pts.length;
     }
 
-    addLiveReading(reading, zoneHint) {
+    addLivePoint(reading, th) {
       if (reading.lat == null || reading.lon == null) return;
-      const color = zoneHint ? (ZONE_COLORS[zoneHint] || "#38bdf8") : "#38bdf8";
-      const m = L.circleMarker([reading.lat, reading.lon], {
-        radius: 7,
-        color: "#0ea5e9",
-        weight: 2,
-        fillColor: color,
-        fillOpacity: 0.9,
-      }).addTo(this.gPoints);
-      m.bindTooltip(`Live: ${reading.point}<br>${reading.dl_mbps ?? "?"} Mbps`, {
-        className: "rs-tip",
-      });
-      // pulse then settle
-      setTimeout(() => { try { m.setStyle({ weight: 1 }); } catch (_) {} }, 1500);
+      const zone = guessZone(reading, th);
+      const m = L.marker([reading.lat, reading.lon], { icon: pointIcon(zone, reading.dl_mbps, 0, true) }).addTo(this.gPoints);
+      const fmt = (v, u) => v == null ? "n/a" : `${Math.round(v * 10) / 10} ${u}`;
+      m.bindTooltip(Number(reading.online)
+        ? `<b>${reading.point}</b><br>${fmt(reading.rssi_dbm, "dBm")} · ↓ ${fmt(reading.dl_mbps, "Mbps")} · ↑ ${fmt(reading.ul_mbps, "Mbps")}<br>latency ${fmt(reading.ext_latency_ms, "ms")} · ~${reading.est_users ?? "?"} users`
+        : `<b>${reading.point}</b><br>No internet<br><small>${reading.offline_reason || ""}</small>`, { className: "rs-tip" });
+      return zone;
     }
 
-    async setHeatmap(cells, metric) {
-      this.metric = metric || this.metric;
+    clearPoints() { this.gPoints.clearLayers(); }
+
+    // ---------- track
+    _segStyle(online) {
+      return online
+        ? [{ color: "#2dd4bf", weight: 9, opacity: 0.25, className: "rs-track-glow" }, { color: "#5eead4", weight: 3.5, opacity: 0.95 }]
+        : [{ color: "#ef4444", weight: 30, opacity: 0.2, lineCap: "round", className: "rs-dead-area" },
+           { color: "#ef4444", weight: 4, opacity: 1, className: "rs-track-off" }];
+    }
+
+    setTrack(track) {
+      this.gTrack.clearLayers();
+      this.seg = null; this.lastTrack = null;
+      (track || []).forEach((t) => this.appendTrack(t));
+      if (track && track.length && !this.fitted) this.fitTo(track.map((t) => [t.lat, t.lon]));
+    }
+
+    appendTrack(t) {
+      const online = !!Number(t.online);
+      const ll = [t.lat, t.lon];
+      if (!this.seg || this.seg.online !== online) {
+        const start = this.lastTrack ? [this.lastTrack, ll] : [ll];
+        const lines = this._segStyle(online).map((st) => L.polyline(start, { ...st, interactive: false }).addTo(this.gTrack));
+        this.seg = { online, lines };
+      } else {
+        this.seg.lines.forEach((l) => l.addLatLng(ll));
+      }
+      this.lastTrack = ll;
+    }
+
+    setYou(lat, lon, online = true, follow = true) {
+      const html = `<div class="rs-you${online ? "" : " off"}"><span class="halo"></span><span class="core"></span></div>`;
+      const icon = L.divIcon({ className: "", html, iconSize: [22, 22], iconAnchor: [11, 11] });
+      if (!this.you) this.you = L.marker([lat, lon], { icon, zIndexOffset: 1000, interactive: false }).addTo(this.gYou);
+      else { this.you.setLatLng([lat, lon]); this.you.setIcon(icon); }
+      if (follow) {
+        if (!this.fitted) { this.map.setView([lat, lon], 18); this.fitted = true; }
+        else if (!this.map.getBounds().pad(-0.2).contains([lat, lon])) this.map.panTo([lat, lon], { animate: true });
+      }
+    }
+
+    // ---------- heat
+    setOpacity(v) { this.opacity = Number(v); if (this.heatOverlay) this.heatOverlay.setOpacity(this.opacity); }
+
+    setHeat(heat, metric) {
       this.gHeat.clearLayers();
       this.heatOverlay = null;
-      this._lastHeatCanvas = null;
-      if (!cells || !cells.length) return null;
-      const scale = SCALES[this.metric] || SCALES.speed;
-      const img = renderHeat(cells, scale.stops);
-      this._lastHeatCanvas = img.canvas;
-      this.heatOverlay = L.imageOverlay(img.url, img.bounds, {
-        opacity: this.opacity,
-        interactive: false,
+      if (!heat || !heat.grid || !heat.cells || !heat.cells.length) return null;
+      const scale = SCALES[metric] || SCALES.speed;
+      const cv = renderGrid(heat.grid, scale);
+      const [s, w, n, e] = heat.grid.bounds;
+      this.heatOverlay = L.imageOverlay(cv.toDataURL(), [[s, w], [n, e]], {
+        opacity: this.opacity, interactive: false, className: "rs-heat",
       }).addTo(this.gHeat);
       return scale;
     }
 
-    renderRouters(placement, { draggable = true } = {}) {
-      this.gRouters.clearLayers();
-      if (!placement) return;
-      const radius = placement.radius_m || 30;
-      const all = [
-        ...(placement.existing || []).map((r) => ({ ...r, kind: r.kind || "existing" })),
-        ...(placement.routers || []).map((r) => ({ ...r, kind: r.kind || "suggested" })),
-        ...(placement.all_routers || []).filter((r) =>
-          !(placement.existing || []).some((e) => e.id === r.id) &&
-          !(placement.routers || []).some((e) => e.id === r.id)
-        ),
-      ];
-      // de-dupe by id
-      const seen = new Set();
-      const list = all.filter((r) => {
-        if (!r || r.lat == null || seen.has(r.id)) return false;
-        seen.add(r.id);
-        return true;
-      });
-
-      list.forEach((r) => {
-        L.circle([r.lat, r.lon], {
-          radius,
-          color: r.kind === "existing" ? "#64748b" : "#1d4ed8",
-          weight: 1,
-          dashArray: "4 4",
-          fillOpacity: 0.06,
-          interactive: false,
-        }).addTo(this.gRouters);
-
-        const icon = L.divIcon({
-          className: "",
-          html: `<div class="router-pill ${r.kind}">${r.id}</div>`,
-          iconSize: [36, 22],
-          iconAnchor: [18, 11],
-        });
-        const marker = L.marker([r.lat, r.lon], {
-          icon,
-          draggable: draggable && r.draggable !== false,
-        }).addTo(this.gRouters);
-        marker.bindTooltip(
-          `<b>${r.kind === "existing" ? "Existing" : "Suggested"} ${r.id}</b><br>` +
-          `Serves: ${(r.serves || []).join(", ") || "—"}`,
-          { className: "rs-tip" }
-        );
-        marker.on("dragend", () => {
-          const ll = marker.getLatLng();
-          r.lat = ll.lat;
-          r.lon = ll.lng;
-          if (this.onRouterDrag) this.onRouterDrag(list.map((x) => ({ ...x })));
-        });
-      });
-      return list;
-    }
-
-    scaleLegendHtml(metric) {
+    legendHtml(metric) {
       const s = SCALES[metric] || SCALES.speed;
-      return `<div class="heat-scale"><b>${s.title}</b>
-        <div class="bar" style="background:${barCss(s.stops)}"></div>
-        <div class="ticks"><span>${s.ticks.join("</span><span>")}</span></div></div>`;
+      return `<div class="heat-scale"><b>${s.title}</b><div class="bar" style="background:${barCss(s.stops)}"></div>
+        <div class="ticks">${s.ticks.map((t) => `<span>${t}</span>`).join("")}</div></div>`;
     }
 
-    exportPng() {
-      // Compose map pane via leaflet's size; fallback: heat canvas only + note
-      return new Promise((resolve, reject) => {
-        if (typeof leafletImage === "function") {
-          leafletImage(this.map, (err, canvas) => {
-            if (err) reject(err);
-            else resolve(canvas);
-          });
-        } else if (this._lastHeatCanvas) {
-          resolve(this._lastHeatCanvas);
-        } else {
-          // Draw a simple snapshot from known markers bounds
-          const canvas = document.createElement("canvas");
-          canvas.width = 800; canvas.height = 500;
-          const ctx = canvas.getContext("2d");
-          ctx.fillStyle = "#0b1220";
-          ctx.fillRect(0, 0, 800, 500);
-          ctx.fillStyle = "#e2e8f0";
-          ctx.font = "16px sans-serif";
-          ctx.fillText("RouteSense map export", 24, 40);
-          this.zones.forEach((z, i) => {
-            if (z.lat == null) return;
-            ctx.fillStyle = ZONE_COLORS[z.zone] || "#fff";
-            ctx.beginPath();
-            ctx.arc(60 + (i % 12) * 55, 100 + Math.floor(i / 12) * 40, 10, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = "#94a3b8";
-            ctx.font = "10px sans-serif";
-            ctx.fillText(z.point, 60 + (i % 12) * 55 - 14, 100 + Math.floor(i / 12) * 40 + 22);
-          });
-          resolve(canvas);
+    // ---------- access points
+    setAPs(nodes, { radius = 15, draggable = false } = {}) {
+      this.gAps.clearLayers();
+      this.gCover.clearLayers();
+      const aps = (nodes || []).filter((n) => n.type === "ap" && n.lat != null);
+      aps.forEach((ap, idx) => {
+        const st = ap.status || "existing";
+        const color = AP_COLORS[st] || AP_COLORS.new;
+        L.circle([ap.lat, ap.lon], {
+          radius, color, weight: st === "existing" ? 1 : 1.5, dashArray: st === "existing" ? "3 5" : null,
+          fillColor: color, fillOpacity: 0.1, className: "rs-cover", interactive: false,
+        }).addTo(this.gCover);
+        if (ap.moved_from && ap.moved_from.lat != null) {
+          L.polyline([[ap.moved_from.lat, ap.moved_from.lon], [ap.lat, ap.lon]], { color, weight: 2.5, className: "rs-move", interactive: false }).addTo(this.gCover);
+          L.circleMarker([ap.moved_from.lat, ap.moved_from.lon], { radius: 5, color, weight: 2, fillOpacity: 0, dashArray: "2 3", interactive: false }).addTo(this.gCover);
         }
+        const label = `${ap.id}${ap.channel ? " · ch " + ap.channel : ""}`;
+        const html = `<div class="rs-ap ${st}" style="--c:${color}"><span class="wave"></span><span class="wave w2"></span><span class="wave w3"></span>
+          <span class="chip-ap">${label}</span></div>`;
+        const m = L.marker([ap.lat, ap.lon], {
+          icon: L.divIcon({ className: "", html, iconSize: [34, 34], iconAnchor: [17, 17] }),
+          draggable: draggable && st !== "existing", zIndexOffset: 500 + idx,
+        }).addTo(this.gAps);
+        m.bindTooltip(`<b>${ap.id}</b> · ${st} AP<br>${ap.band || ""} ch ${ap.channel || "?"} · ${ap.backhaul || "wired"} backhaul` +
+          (ap.purpose ? `<br>${ap.purpose}` : "") + (ap.serves && ap.serves.length ? `<br>serves ${ap.serves.join(", ")}` : ""), { className: "rs-tip" });
+        m.on("dragend", () => {
+          const ll = m.getLatLng();
+          ap.lat = ll.lat; ap.lon = ll.lng;
+          if (this.onApDrag) this.onApDrag(aps);
+        });
       });
+      return aps;
     }
   }
 
   global.RSMap = RSMap;
   global.RS_ZONE_COLORS = ZONE_COLORS;
+  global.RS_AP_COLORS = AP_COLORS;
+  global.RS_guessZone = guessZone;
 })(window);
