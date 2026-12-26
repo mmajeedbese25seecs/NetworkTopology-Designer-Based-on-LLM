@@ -2,6 +2,8 @@
 The LLM only ever sees this summary, never raw data, so it cannot invent numbers."""
 from collections import Counter
 
+from ai.topology import problem_areas
+
 
 def build_summary(zones, placement):
     counts = Counter(z["zone"] for z in zones)
@@ -14,6 +16,11 @@ def build_summary(zones, placement):
         improvement = round((after - before) * 100, 1)
     return {
         "points_surveyed": len(zones),
+        "problem_areas": [
+            {k: a[k] for k in ("id", "zone", "points", "cause", "cause_layer", "traffic",
+                               "priority", "avg_users", "avg_dl_mbps", "deferred")}
+            for a in problem_areas(zones)
+        ],
         "zone_counts": dict(counts),
         "causes": dict(Counter(z["cause"] for z in problems)),
         "problem_points": [
