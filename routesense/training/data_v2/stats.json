@@ -1,0 +1,39 @@
+{
+  "teacher": "optimal designer (ai/optimizer.py)",
+  "examples": {
+    "val": 84,
+    "test": 57,
+    "train": 1909
+  },
+  "sources": {
+    "synthetic": 1800,
+    "nust_campus": 250
+  },
+  "campus_in_test": 12,
+  "routing_schemes": {
+    "flat_static": 637,
+    "vlan": 1123,
+    "ospf": 290
+  },
+  "ap_status": {
+    "existing": 6593,
+    "moved": 3454,
+    "added": 6124,
+    "new": 4503
+  },
+  "zone_points": {
+    "red": 13170,
+    "green-good": 72435,
+    "green-congested": 28118,
+    "yellow": 49880
+  },
+  "rejected": {
+    "too long": 1726,
+    "too few points": 1,
+    "failed": 1
+  },
+  "chars_median": 7433,
+  "chars_p95": 11187,
+  "approx_tokens_median": 2477,
+  "seconds": 1317
+}
