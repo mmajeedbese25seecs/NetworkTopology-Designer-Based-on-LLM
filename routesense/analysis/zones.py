@@ -60,13 +60,27 @@ def _med(rows, key):
     return median(vals) if vals else None
 
 
+def _mode(rows, key):
+    vals = [r.get(key) for r in rows if r.get(key) not in (None, "")]
+    if not vals:
+        return None
+    return max(set(vals), key=vals.count)
+
+
 def classify_point(rows, thresholds: dict | None = None):
     """rows = all readings taken at ONE point. Returns a dict of results."""
     th = {**_defaults(), **(thresholds or {})}
     rssi = _med(rows, "rssi_dbm")
     dl = _med(rows, "dl_mbps")
+    ul = _med(rows, "ul_mbps")
     gw = _med(rows, "gw_latency_ms")
     ext = _med(rows, "ext_latency_ms")
+    jitter = _med(rows, "jitter_ms")
+    dns = _med(rows, "dns_ms")
+    loss = _med(rows, "ext_loss_pct")
+    measured_users = _med(rows, "est_users")
+    measured_cong = _med(rows, "congestion")
+    aps_visible = _med(rows, "aps_visible")
     online = sum(int(float(r.get("online") or 0)) for r in rows) / max(len(rows), 1)
 
     if online < 0.5 or (dl is not None and dl < th["no_net_dl_mbps"]):
@@ -80,12 +94,18 @@ def classify_point(rows, thresholds: dict | None = None):
     else:
         zone = "green-good"
 
+    reason = _mode(rows, "offline_reason")
     if zone == "green-good":
         cause = "none"
         cause_layer = "none"
     elif zone == "red":
-        cause = "no connectivity (dead zone)"
-        cause_layer = "wireless"
+        cause = reason or "no connectivity (dead zone)"
+        low = cause.lower()
+        cause_layer = (
+            "external" if "isp" in low or "uplink" in low
+            else "campus" if "gateway does not answer" in low or "dns" in low
+            else "wireless"
+        )
     elif zone == "yellow":
         cause = "weak signal (too far from a router)"
         cause_layer = "wireless"
@@ -93,7 +113,6 @@ def classify_point(rows, thresholds: dict | None = None):
         cause = "wireless link (router itself is slow)"
         cause_layer = "wireless"
     elif ext is not None and ext > th["high_latency_ms"]:
-        # Distinguish campus vs external when gw is fine
         if gw is not None and gw <= th["gw_bad_latency_ms"] and ext > 2 * th["high_latency_ms"]:
             cause = "external internet (campus path looks fine)"
             cause_layer = "external"
@@ -104,12 +123,26 @@ def classify_point(rows, thresholds: dict | None = None):
         cause = "congestion or too many users on the access point"
         cause_layer = "wireless"
 
-    users = th["crowded_users"] if zone == "green-congested" else th["normal_users"]
+    if measured_users is not None:
+        users = int(round(measured_users))
+    else:
+        users = th["crowded_users"] if zone == "green-congested" else th["normal_users"]
     if zone == "red":
         users = 0
-    per_user = round(dl / users, 2) if dl is not None and users else None
-    # Congestion score 0 (free) .. 1 (bad): inverse of speed when signal is strong
-    if zone == "green-congested":
+    # The speed we measured is already our share of the AP; when the user
+    # estimate came from the config instead, divide the speed by it.
+    if dl is None or not users:
+        per_user = None
+    elif measured_users is not None:
+        per_user = round(dl, 2)
+    else:
+        per_user = round(dl / users, 2)
+
+    if measured_cong is not None and zone != "red":
+        congestion = measured_cong
+        if zone == "green-congested":
+            congestion = max(congestion, 0.6)
+    elif zone == "green-congested":
         congestion = 1.0
     elif zone == "green-good" and dl is not None:
         congestion = max(0.0, min(1.0, 1.0 - dl / max(th["poor_dl_mbps"] * 4, 1)))
@@ -123,14 +156,26 @@ def classify_point(rows, thresholds: dict | None = None):
         "cause": cause,
         "cause_layer": cause_layer,
         "n_readings": len(rows),
+        "time": rows[0].get("time"),
         "rssi_dbm": rssi,
         "dl_mbps": dl,
+        "ul_mbps": ul,
         "gw_latency_ms": gw,
         "ext_latency_ms": ext,
+        "jitter_ms": jitter,
+        "dns_ms": dns,
+        "loss_pct": loss,
         "online_fraction": round(online, 2),
         "per_user_speed": per_user,
         "congestion": round(congestion, 3),
         "estimated_users": users,
+        "aps_visible": aps_visible,
+        "bssid": _mode(rows, "bssid"),
+        "ssid": _mode(rows, "ssid"),
+        "channel": _mode(rows, "channel"),
+        "band": _mode(rows, "band"),
+        "radio_type": _mode(rows, "radio_type"),
+        "auto_traffic": _mode(rows, "traffic"),
     }
 
 
@@ -156,7 +201,7 @@ def classify_all(readings, points, thresholds: dict | None = None):
             "point": p["point"],
             "lat": lat,
             "lon": lon,
-            "traffic": p.get("traffic", "") or "",
+            "traffic": p.get("traffic", "") or res.get("auto_traffic") or "",
         })
         res["priority"] = (
             1 if res["zone"] == "red" and res["traffic"] == "high"
@@ -197,6 +242,10 @@ def enrich_metrics(zones: list[dict]) -> list[dict]:
         z.setdefault("latency", z.get("ext_latency_ms"))
         z.setdefault("per_user_speed", z.get("per_user_speed"))
         z.setdefault("congestion", z.get("congestion"))
+        z.setdefault("upload", z.get("ul_mbps"))
+        z["zone_score"] = {"red": 0, "yellow": 1, "green-congested": 2, "green-good": 3}.get(z.get("zone"))
+        z.setdefault("jitter", z.get("jitter_ms"))
+        z.setdefault("users", z.get("estimated_users"))
     return zones
 
 
