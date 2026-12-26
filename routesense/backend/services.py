@@ -1,16 +1,22 @@
 """Shared helpers used by API routes."""
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
+import threading
 from typing import Any, Optional
 
 from analysis.zones import classify_all, enrich_metrics
 from analysis.heatmap import idw_grid, available_layers, resolve_metric
-from analysis.placement import plan, recompute, default_existing_from_zones
+from analysis.placement import plan, recompute, default_existing_from_zones, fit_path_loss
 from analysis.geo import origin, to_xy, dist
 from ai.summary import build_summary
 from ai.template_report import make_report, routing_scheme
 from ai.verify import verify_report
-from ai.llm_client import ask_llm
+from ai.prompt import SYSTEM as REPORT_SYSTEM, build_prompt
+from ai.model_client import ask_report_llm, ask_topology_model, report_provider
+from ai import topology as topo_mod
 from backend import db
 from backend.config import get_config, zone_thresholds
 
@@ -98,54 +104,183 @@ def run_placement(
     include_existing: bool = True,
     progress=None,
 ) -> dict:
-    existing = default_existing_from_zones(zones) if include_existing else []
+    located = default_existing_from_zones(zones)
+    existing = located if include_existing else []
+    fit = fit_path_loss(zones, located)
+    params = None
+    if fit:
+        from backend.config import placement_params
+        params = placement_params({"p0_dbm": fit["p0_dbm"], "path_loss_n": fit["path_loss_n"]})
     if routers is not None:
         # If only suggested moved, keep existing from payload or defaults
         has_existing = any(r.get("kind") == "existing" for r in routers)
         if not has_existing and include_existing:
             routers = existing + routers
-        return recompute(zones, routers)
-    return plan(zones, existing_routers=existing, progress=progress)
+        out = recompute(zones, routers, params=params)
+        # keep located AP details (bssid, channel, band) on the existing routers
+        info = {e["id"]: e for e in located}
+        out["existing"] = [{**info.get(r["id"], {}), **r} for r in out.get("existing", [])]
+    else:
+        out = plan(zones, existing_routers=existing, params=params, progress=progress)
+        info = {e["id"]: e for e in located}
+        out["existing"] = [{**info.get(r["id"], {}), **r} for r in out.get("existing", [])]
+    out.setdefault("model", {})
+    out["model"]["fitted"] = bool(fit)
+    if fit:
+        out["model"]["fit_samples"] = fit["samples"]
+    return out
+
+
+# A trained model on a laptop CPU needs minutes per design. Identical requests (double clicks,
+# tab switches, the report asking for the design the Topology tab just made) wait for the one
+# running call and share its result instead of queueing more model calls.
+_design_cache: dict[str, dict] = {}
+_design_locks: dict[str, threading.Lock] = {}
+_design_guard = threading.Lock()
+
+
+def design_topology(zones: list[dict], placement: dict, user_routers: list[dict] | None = None) -> dict:
+    """Run the topology designer (trained model if configured, else rules), once per input."""
+    tcfg = get_config().get("topology") or {}
+    key = hashlib.sha1(json.dumps([zones, placement, user_routers, tcfg.get("designer"), tcfg.get("model")],
+                                  sort_keys=True, default=str).encode()).hexdigest()
+    with _design_guard:
+        lock = _design_locks.setdefault(key, threading.Lock())
+    with lock:
+        if key not in _design_cache:
+            _design_cache[key] = _design_topology(zones, placement, user_routers)
+            while len(_design_cache) > 20:
+                _design_cache.pop(next(iter(_design_cache)))
+        out = _design_cache[key]
+    with _design_guard:
+        _design_locks.pop(key, None)
+    return copy.deepcopy(out)
+
+
+def _design_topology(zones: list[dict], placement: dict, user_routers: list[dict] | None = None) -> dict:
+    cfg = get_config()
+    tcfg = cfg.get("topology") or {}
+    features = topo_mod.build_features(zones, placement)
+    model_in = topo_mod.model_input(features)
+    designer = tcfg.get("designer", "rules")
+    topology, source, retries, verification, errors = None, "rule-based designer", 0, None, []
+    tidy_notes: list[str] = []
+    gap_notes: list[str] = []
+    if designer == "optimal":
+        from ai.optimizer import optimal_design
+        cand = optimal_design(features, zones, user_routers)
+        ver = topo_mod.verify_topology(cand, features)
+        if ver["passed"]:
+            topology, verification = cand, ver
+            source = "optimal designer (greedy set cover + k-means + path-loss model)"
+        else:
+            errors.append("optimal design failed: " + ", ".join(c["name"] for c in ver["checks"] if not c["ok"]))
+    elif designer != "rules":
+        # The model was trained on survey -> design only, so a retry does not send it an error
+        # list (it was never taught to read one); it simply samples a fresh design.
+        for attempt in range(int(tcfg.get("max_retries", 1)) + 1):
+            try:
+                cand = ask_topology_model(model_in, temperature=0.0 if attempt == 0 else 0.4)
+            except Exception as e:
+                errors.append(f"model call failed: {e}")
+                break
+            if not cand:
+                errors.append(f"attempt {attempt + 1}: model returned no JSON")
+                continue
+            structure_fixes = topo_mod.repair_structure(cand)
+            filled = topo_mod.complete_design(cand, features)
+            channel_fixes = topo_mod.repair_channels(cand, features)
+            ver = topo_mod.verify_topology(cand, features)
+            n_areas = len(features.get("problem_areas", []))
+            gaps = [x for x in filled if x.startswith("area ")]
+            if ver["passed"] and len(gaps) > max(1, n_areas // 3):
+                # the model left most of the work undone: that is a rule design, not the model's
+                errors.append(f"attempt {attempt + 1}: model handled too few problem areas "
+                              f"({n_areas - len(gaps)} of {n_areas})")
+                continue
+            if ver["passed"]:
+                topology, verification, retries = cand, ver, attempt
+                source = f"trained model ({tcfg.get('model', designer)})"
+                if channel_fixes:
+                    tidy_notes.append(f"{channel_fixes} channel(s)")
+                if structure_fixes:
+                    tidy_notes.append(f"{len(structure_fixes)} wiring fix(es)")
+                if filled:
+                    tidy_notes.append(f"{len(filled)} gap(s) filled from the rule designer")
+                gap_notes = filled
+                break
+            errors.append(f"attempt {attempt + 1} failed: " + ", ".join(c["name"] for c in ver["checks"] if not c["ok"]))
+    if topology is None and designer not in ("rules", "optimal"):
+        # The model was tried first and failed: fall back to the optimal designer, which places
+        # routers for every problem spot, before the simpler rule designer.
+        from ai.optimizer import optimal_design
+        try:
+            cand = optimal_design(features, zones, user_routers)
+            ver = topo_mod.verify_topology(cand, features)
+            if ver["passed"]:
+                topology, verification = cand, ver
+                source = "optimal designer (fallback: the trained model's designs did not pass the checks)"
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"optimal fallback failed: {e}")
+    if topology is None:
+        topology = topo_mod.rule_design(features)
+        verification = topo_mod.verify_topology(topology, features)
+        if designer not in ("rules", "optimal"):
+            source = "rule-based designer (the trained model's designs did not pass the checks)"
+    topo_mod.attach_latlon(topology, features)
+    return {
+        "topology": topology,
+        "features": model_in,
+        "verification": verification,
+        "source": source,
+        "retries": retries,
+        "designer": designer,
+        "errors": errors,
+        "tidy": tidy_notes,
+        "gaps": gap_notes,
+        "deferred": features.get("deferred_areas") or {"count": 0, "points": 0, "ids": []},
+    }
 
 
 def generate_report(zones: list[dict], placement: dict, mock: bool | None = None) -> dict:
     cfg = get_config()
-    mode = (cfg.get("llm") or {}).get("mode", "mock")
     max_retries = int((cfg.get("llm") or {}).get("max_retries", 2))
     if mock is None:
-        mock = mode == "mock"
+        mock = (cfg.get("llm") or {}).get("mode", "mock") == "mock"
 
+    design = design_topology(zones, placement)
+    topology = design["topology"]
     summary = build_summary(zones, placement)
     report = None
     source = "rule-based template"
     retries = 0
     verification = None
     feedback = None
+    llm_error = None
 
-    if not mock:
+    if not mock and report_provider() != "template":
+        lean_topo = {k: topology.get(k) for k in ("routing", "nodes", "links", "vlans", "actions", "notes")}
         for attempt in range(max_retries + 1):
             try:
-                report = ask_llm(summary, feedback)
+                cand, label = ask_report_llm(REPORT_SYSTEM, build_prompt(summary, feedback, lean_topo))
             except Exception as e:
-                report = None
-                feedback = str(e)
-            if report is None:
+                llm_error = str(e)
                 break
-            source = "LLM"
-            verification = verify_report(report, summary, placement, zones)
-            if verification["passed"]:
+            if cand is None:
+                break
+            cand["diagram_mermaid"] = topo_mod.to_mermaid(topology)
+            ver = verify_report(cand, summary, placement, zones)
+            report, source, verification = cand, label, ver
+            if ver["passed"]:
                 retries = attempt
                 break
             retries = attempt + 1
-            feedback = "\n".join(
-                f"- {c['name']}: {c['detail']}"
-                for c in verification["checks"] if not c["ok"]
-            )
-        else:
-            pass
+            feedback = "\n".join(f"- {c['name']}: {c['detail']}" for c in ver["checks"] if not c["ok"])
+        if verification is not None and not verification["passed"]:
+            report = None  # never show a report the checker rejected
 
     if report is None:
-        report = make_report(summary, zones)
+        report = make_report(summary, zones, topology)
         source = "rule-based template"
         verification = verify_report(report, summary, placement, zones)
         retries = 0
@@ -157,15 +292,20 @@ def generate_report(zones: list[dict], placement: dict, mock: bool | None = None
         xy = [to_xy(z["lat"], z["lon"], o) for z in usable]
         span = max(dist(a, b) for a in xy for b in xy)
     scheme = report.get("routing_scheme") or routing_scheme(span)
-
+    # Merge topology checks into the verification shown to the user
+    all_checks = list(verification["checks"]) + [
+        {**c, "name": "topology: " + c["name"]} for c in design["verification"]["checks"]
+    ]
     return {
         "summary": summary,
         "report": report,
-        "verification": verification,
+        "topology": design,
+        "verification": {"passed": all(c["ok"] for c in all_checks), "checks": all_checks},
         "source": source,
         "retries": retries,
         "routing_scheme": scheme,
-        "mock": mock or source != "LLM",
+        "mock": mock or source == "rule-based template",
+        "llm_error": llm_error,
     }
 
 
