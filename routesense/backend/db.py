@@ -16,8 +16,17 @@ READING_FIELDS = (
     "time", "point", "ssid", "bssid", "rssi_dbm", "signal_pct", "channel",
     "band", "rate_mbps", "gw_latency_ms", "gw_loss_pct", "ext_latency_ms",
     "ext_loss_pct", "dl_mbps", "online", "lat", "lon",
+    "ul_mbps", "jitter_ms", "dns_ms", "radio_type", "aps_visible",
+    "cochannel_aps", "est_users", "congestion", "offline_reason",
 )
-TEXT_COLS = {"time", "point", "ssid", "bssid", "channel", "band", "rate_mbps"}
+TEXT_COLS = {"time", "point", "ssid", "bssid", "channel", "band", "rate_mbps",
+             "radio_type", "offline_reason"}
+# Columns added after the first release; init_db() adds them to old databases.
+_NEW_READING_COLS = {
+    "ul_mbps": "REAL", "jitter_ms": "REAL", "dns_ms": "REAL", "radio_type": "TEXT",
+    "aps_visible": "REAL", "cochannel_aps": "REAL", "est_users": "REAL",
+    "congestion": "REAL", "offline_reason": "TEXT",
+}
 
 
 _initialized = False
@@ -60,8 +69,35 @@ CREATE TABLE IF NOT EXISTS readings (
     dl_mbps REAL,
     online REAL,
     lat REAL,
+    lon REAL,
+    ul_mbps REAL,
+    jitter_ms REAL,
+    dns_ms REAL,
+    radio_type TEXT,
+    aps_visible REAL,
+    cochannel_aps REAL,
+    est_users REAL,
+    congestion REAL,
+    offline_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS track (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    survey_id INTEGER NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+    time TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    online INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    survey_id INTEGER NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+    time TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT,
+    lat REAL,
     lon REAL
 );
+CREATE INDEX IF NOT EXISTS idx_track_survey ON track(survey_id, id);
 CREATE INDEX IF NOT EXISTS idx_readings_survey ON readings(survey_id);
 CREATE INDEX IF NOT EXISTS idx_readings_point ON readings(survey_id, point);
 CREATE INDEX IF NOT EXISTS idx_readings_time ON readings(survey_id, time);
@@ -75,8 +111,15 @@ def _connect() -> sqlite3.Connection:
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
     if not _initialized:
-        c.executescript(_SCHEMA)
         _initialized = True
+        c.executescript(_SCHEMA)
+        rcols = {r[1] for r in c.execute("PRAGMA table_info(readings)")}
+        for name, typ in _NEW_READING_COLS.items():
+            if name not in rcols:
+                c.execute(f"ALTER TABLE readings ADD COLUMN {name} {typ}")
+        scols = {r[1] for r in c.execute("PRAGMA table_info(surveys)")}
+        if "status" not in scols:
+            c.execute("ALTER TABLE surveys ADD COLUMN status TEXT DEFAULT 'open'")
     return c
 
 
@@ -87,6 +130,10 @@ def init_db() -> None:
         cols = [r[1] for r in c.execute("PRAGMA table_info(surveys)")]
         if "status" not in cols:
             c.execute("ALTER TABLE surveys ADD COLUMN status TEXT DEFAULT 'open'")
+        rcols = {r[1] for r in c.execute("PRAGMA table_info(readings)")}
+        for name, typ in _NEW_READING_COLS.items():
+            if name not in rcols:
+                c.execute(f"ALTER TABLE readings ADD COLUMN {name} {typ}")
     _initialized = True
 
 
@@ -184,12 +231,9 @@ def list_points(survey_id: int) -> list[dict]:
 
 
 def insert_reading(survey_id: int, reading: dict) -> int:
-    cols = ["survey_id"] + [f for f in READING_FIELDS if f in reading or f in ("lat", "lon")]
-    # Always include known reading fields; missing → None
     cols = ["survey_id"] + list(READING_FIELDS)
     vals = [survey_id] + [_num(reading.get(f)) if f not in TEXT_COLS else reading.get(f)
                           for f in READING_FIELDS]
-    # online is numeric-ish
     placeholders = ",".join("?" * len(cols))
     with _connect() as c:
         cur = c.execute(
@@ -226,6 +270,45 @@ def list_readings(survey_id: int, period: str | None = None) -> list[dict]:
     if period and period not in ("all", "", None):
         out = [r for r in out if _period_of(r.get("time")) == period]
     return out
+
+
+def add_track(survey_id: int, time: str, lat: float, lon: float, online: bool) -> None:
+    with _connect() as c:
+        c.execute(
+            "INSERT INTO track (survey_id, time, lat, lon, online) VALUES (?,?,?,?,?)",
+            (survey_id, time, lat, lon, 1 if online else 0),
+        )
+
+
+def list_track(survey_id: int) -> list[dict]:
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT time, lat, lon, online FROM track WHERE survey_id = ? ORDER BY id",
+            (survey_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def add_event(survey_id: int, time: str, kind: str, message: str,
+              lat: float | None = None, lon: float | None = None) -> None:
+    with _connect() as c:
+        c.execute(
+            "INSERT INTO events (survey_id, time, kind, message, lat, lon) VALUES (?,?,?,?,?,?)",
+            (survey_id, time, kind, message, lat, lon),
+        )
+
+
+HIDDEN_EVENTS = ("anchor",)  # bookkeeping rows, not shown on the timeline
+
+
+def list_events(survey_id: int, include_hidden: bool = False) -> list[dict]:
+    with _connect() as c:
+        rows = c.execute(
+            "SELECT time, kind, message, lat, lon FROM events WHERE survey_id = ? ORDER BY id",
+            (survey_id,),
+        ).fetchall()
+        out = [dict(r) for r in rows]
+        return out if include_hidden else [e for e in out if e["kind"] not in HIDDEN_EVENTS]
 
 
 def count_readings(survey_id: int | None = None) -> int:
