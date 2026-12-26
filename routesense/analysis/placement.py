@@ -42,6 +42,41 @@ def coverage_radius(params: dict | None = None):
     return 10 ** ((p["p0_dbm"] - p["good_rssi_dbm"]) / (10 * p["path_loss_n"]))
 
 
+def fit_path_loss(zones, aps, min_samples=6):
+    """Fit RSSI = P0 - 10 n log10(d) to the survey itself.
+
+    For every online point we know which AP (BSSID) it was connected to and
+    where that AP is (estimate_existing_aps), so each point is one (distance,
+    RSSI) sample. Least squares on log10(d) gives P0 and n for this building.
+    Returns None when there is not enough spread to trust a fit.
+    """
+    by_bssid = {a.get("bssid"): a for a in aps if a.get("bssid")}
+    pts = [z for z in zones if z.get("lat") is not None]
+    if not by_bssid or len(pts) < 2:
+        return None
+    o = origin(pts)
+    samples = []
+    for z in pts:
+        ap = by_bssid.get(z.get("bssid"))
+        if ap is None or z.get("rssi_dbm") is None:
+            continue
+        d = dist(to_xy(z["lat"], z["lon"], o), to_xy(ap["lat"], ap["lon"], o))
+        if d >= 2:
+            samples.append((math.log10(d), float(z["rssi_dbm"])))
+    if len(samples) < min_samples:
+        return None
+    mx = sum(s[0] for s in samples) / len(samples)
+    my = sum(s[1] for s in samples) / len(samples)
+    sxx = sum((s[0] - mx) ** 2 for s in samples)
+    if sxx < 0.05:  # all points at a similar distance: slope is meaningless
+        return None
+    b = sum((s[0] - mx) * (s[1] - my) for s in samples) / sxx
+    a = my - b * mx
+    n = max(1.8, min(4.5, -b / 10))
+    p0 = max(-50.0, min(-25.0, a))
+    return {"p0_dbm": round(p0, 1), "path_loss_n": round(n, 2), "samples": len(samples)}
+
+
 def weight(z):
     if z["zone"] == "red":
         return {"high": 3.0, "medium": 2.5}.get(z.get("traffic"), 2.0)
@@ -250,8 +285,44 @@ def recompute(zones, routers, params=None):
     }
 
 
+def estimate_existing_aps(zones, max_aps=8):
+    """Locate the real APs the surveyor connected to.
+
+    Readings carry the BSSID of the AP in use. The AP sits close to where its
+    signal was strongest, so we take a signal-weighted centroid of the three
+    strongest points per BSSID (weight grows 10x per 20 dB).
+    """
+    groups: dict[str, list] = {}
+    for z in zones:
+        if z.get("bssid") and z.get("rssi_dbm") is not None and z.get("lat") is not None:
+            groups.setdefault(z["bssid"], []).append(z)
+    aps = []
+    for bssid, zs in groups.items():
+        top = sorted(zs, key=lambda z: z["rssi_dbm"], reverse=True)[:3]
+        ws = [10 ** ((z["rssi_dbm"] + 100) / 20) for z in top]
+        tw = sum(ws)
+        lat = sum(z["lat"] * w for z, w in zip(top, ws)) / tw
+        lon = sum(z["lon"] * w for z, w in zip(top, ws)) / tw
+        aps.append({
+            "bssid": bssid, "lat": round(lat, 6), "lon": round(lon, 6),
+            "peak_rssi": top[0]["rssi_dbm"], "points": len(zs),
+            "channel": top[0].get("channel"), "band": top[0].get("band"),
+            "ssid": top[0].get("ssid"),
+            "users": max((z.get("estimated_users") or 0) for z in zs),
+            "congested": sum(1 for z in zs if z["zone"] == "green-congested"),
+        })
+    aps.sort(key=lambda a: (-a["points"], -a["peak_rssi"]))
+    out = []
+    for i, a in enumerate(aps[:max_aps], 1):
+        out.append({"id": f"E{i}", "kind": "existing", **a})
+    return out
+
+
 def default_existing_from_zones(zones):
-    """Heuristic: place 2 existing APs near densest green-good points for demo."""
+    """Existing APs: located from BSSIDs when readings have them, else a heuristic."""
+    located = estimate_existing_aps(zones)
+    if located:
+        return located
     goods = [z for z in zones if z["zone"] == "green-good"
              and z.get("lat") is not None]
     if len(goods) >= 2:
