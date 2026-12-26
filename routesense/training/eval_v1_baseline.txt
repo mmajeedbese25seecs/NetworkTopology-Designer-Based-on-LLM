@@ -1,0 +1,12 @@
+ 1: raw FAIL ['node ids are unique', 'every AP reaches the internet', 'neighbouring APs use different channels'] | after tidy (2 wiring, 3 channel) PASS  (175s)
+ 2: raw FAIL ['every AP reaches the internet', 'neighbouring APs use different channels', 'every problem area is handled'] | after tidy (1 wiring, 1 channel) FAIL ['every problem area is handled']  (186s)
+ 3: raw FAIL ['every AP reaches the internet', 'neighbouring APs use different channels', 'routing scheme fits the area size'] | after tidy (2 wiring, 2 channel) FAIL ['routing scheme fits the area size']  (133s)
+ 4: raw FAIL ['every AP reaches the internet', 'every problem area is handled'] | after tidy (1 wiring, 0 channel) FAIL ['every problem area is handled']  (199s)
+ 5: raw FAIL ['every AP reaches the internet', 'neighbouring APs use different channels', 'routing scheme fits the area size'] | after tidy (1 wiring, 1 channel) FAIL ['routing scheme fits the area size']  (98s)
+ 6: raw FAIL ['every problem area is handled'] | after tidy (0 wiring, 0 channel) FAIL ['every problem area is handled']  (215s)
+ 7: raw FAIL ['every AP reaches the internet', 'routing scheme fits the area size', 'every problem area is handled'] | after tidy (2 wiring, 0 channel) FAIL ['routing scheme fits the area size', 'every problem area is handled']  (161s)
+ 8: raw FAIL ['routing scheme fits the area size'] | after tidy (0 wiring, 0 channel) FAIL ['routing scheme fits the area size']  (220s)
+ 9: raw FAIL ['node ids are unique', 'every AP reaches the internet', 'every problem area is handled'] | after tidy (2 wiring, 0 channel) FAIL ['every problem area is handled']  (189s)
+10: raw FAIL ['every AP reaches the internet', 'every problem area is handled'] | after tidy (1 wiring, 0 channel) FAIL ['every problem area is handled']  (204s)
+
+Valid JSON 10/10 | raw model passes all checks 0/10 | after code tidy (as in the app) 1/10 | routing scheme correct 6/10 | avg 178s per design
