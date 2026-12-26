@@ -1,0 +1,22 @@
+
+=== routesense-topology-v2 ===
+ 1 (seed 9000001): MODEL DESIGN SHOWN | retries 0 | repairs: 1 channel(s), 1 wiring fix(es)  (54s)
+ 2 (seed 9000002): MODEL DESIGN SHOWN | retries 1 | repairs: 3 gap(s) filled from the rule designer | attempt 1 failed: every AP reaches the internet  (276s)
+ 3 (seed 9000003): fell back to rules | retries 0 | repairs: none | attempt 1 failed: every AP reaches the internet; attempt 2 failed: every AP reaches the internet  (178s)
+ 4 (seed 9000004): MODEL DESIGN SHOWN | retries 1 | repairs: 1 channel(s) | attempt 1: model handled too few problem areas (0 of 2)  (73s)
+ 5 (seed 9000005): fell back to rules | retries 0 | repairs: none | attempt 1 failed: every AP reaches the internet; attempt 2 failed: every AP reaches the internet, APs lie inside the surveyed area  (192s)
+ 6 (seed 9000006): fell back to rules | retries 0 | repairs: none | attempt 1 failed: every AP reaches the internet, every problem area is handled; attempt 2 failed: every problem area is handled  (190s)
+--> routesense-topology-v2: app shows the model's design on 3/6 sites | raw first answer passes all checks 0/6 | avg 161s per site
+
+=== routesense-topology ===
+ 1 (seed 9000001): MODEL DESIGN SHOWN | retries 0 | repairs: none  (50s)
+ 2 (seed 9000002): fell back to rules | retries 0 | repairs: none | attempt 1 failed: every problem area is handled; attempt 2 failed: every AP reaches the internet  (19484s)
+ 3 (seed 9000003): MODEL DESIGN SHOWN | retries 0 | repairs: 2 channel(s)  (65s)
+ 4 (seed 9000004): MODEL DESIGN SHOWN | retries 0 | repairs: none  (40s)
+ 5 (seed 9000005): MODEL DESIGN SHOWN | retries 0 | repairs: 2 channel(s), 1 wiring fix(es)  (114s)
+ 6 (seed 9000006): MODEL DESIGN SHOWN | retries 0 | repairs: none  (396s)
+--> routesense-topology: app shows the model's design on 5/6 sites | raw first answer passes all checks 3/6 | avg 3358s per site
+
+SUMMARY
+routesense-topology-v2       model design shown 3/6 | raw passes 0/6 | 161s/site
+routesense-topology          model design shown 5/6 | raw passes 3/6 | 3358s/site
