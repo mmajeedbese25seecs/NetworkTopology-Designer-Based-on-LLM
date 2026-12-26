@@ -1,0 +1,53 @@
+synthetic 200/1800  (91s, rejected 148)
+synthetic 400/1800  (208s, rejected 285)
+synthetic 600/1800  (329s, rejected 409)
+synthetic 800/1800  (446s, rejected 572)
+synthetic 1000/1800  (571s, rejected 719)
+synthetic 1200/1800  (675s, rejected 859)
+synthetic 1400/1800  (748s, rejected 981)
+synthetic 1600/1800  (861s, rejected 1154)
+synthetic 1800/1800  (964s, rejected 1284)
+campus 50/250  (1049s)
+campus 100/250  (1111s)
+campus 150/250  (1180s)
+campus 200/250  (1238s)
+campus 250/250  (1317s)
+{
+  "teacher": "optimal designer (ai/optimizer.py)",
+  "examples": {
+    "val": 84,
+    "test": 57,
+    "train": 1909
+  },
+  "sources": {
+    "synthetic": 1800,
+    "nust_campus": 250
+  },
+  "campus_in_test": 12,
+  "routing_schemes": {
+    "flat_static": 637,
+    "vlan": 1123,
+    "ospf": 290
+  },
+  "ap_status": {
+    "existing": 6593,
+    "moved": 3454,
+    "added": 6124,
+    "new": 4503
+  },
+  "zone_points": {
+    "red": 13170,
+    "green-good": 72435,
+    "green-congested": 28118,
+    "yellow": 49880
+  },
+  "rejected": {
+    "too long": 1726,
+    "too few points": 1,
+    "failed": 1
+  },
+  "chars_median": 7433,
+  "chars_p95": 11187,
+  "approx_tokens_median": 2477,
+  "seconds": 1317
+}
